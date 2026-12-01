@@ -1,7 +1,9 @@
 /* eslint-disable react/prop-types */
-import { useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { useAuth } from '../../context/AuthContext'
 import {
+  getQboConnectUrl,
+  getQboStatusApi,
   syncInvoiceToQboApi,
   syncPendingInvoicesToQboApi,
 } from '../../services/api'
@@ -40,6 +42,44 @@ export default function InvoiceTable({ invoices = [], onInvoicesChanged }) {
   const [batchModalError, setBatchModalError] = useState('')
   const [banner, setBanner] = useState(null)
   const [errorMsg, setErrorMsg] = useState('')
+  const [qboStatus, setQboStatus] = useState({
+    loading: false,
+    connected: false,
+    realmId: null,
+    error: '',
+  })
+
+  const loadQboStatus = useCallback(async () => {
+    if (!isAdmin) return
+    setQboStatus((prev) => ({ ...prev, loading: true, error: '' }))
+    try {
+      const res = await getQboStatusApi()
+      setQboStatus({
+        loading: false,
+        connected: Boolean(res?.connected),
+        realmId: res?.realm_id || null,
+        error: '',
+      })
+    } catch (err) {
+      setQboStatus({
+        loading: false,
+        connected: false,
+        realmId: null,
+        error: err.message || 'Unable to verify QuickBooks connection status.',
+      })
+    }
+  }, [isAdmin])
+
+  useEffect(() => {
+    if (isAdmin) {
+      loadQboStatus()
+    }
+  }, [isAdmin, loadQboStatus])
+
+  const handleConnectQuickBooks = () => {
+    if (!isAdmin) return
+    window.location.assign(getQboConnectUrl())
+  }
 
   const needsAttention = (inv) =>
     inv.qbo_sync_status !== 'SYNCED' || inv.qbo_email_status !== 'SENT'
@@ -86,6 +126,7 @@ export default function InvoiceTable({ invoices = [], onInvoicesChanged }) {
       if (onInvoicesChanged) await onInvoicesChanged()
     } catch (err) {
       setErrorMsg(err.message || `Failed to synchronize invoice ${invoice.invoice_number}.`)
+      if (isAdmin) loadQboStatus()
       if (onInvoicesChanged) await onInvoicesChanged()
     } finally {
       setSyncingIds((prev) => {
@@ -115,6 +156,7 @@ export default function InvoiceTable({ invoices = [], onInvoicesChanged }) {
       const msg = err.message || 'Failed to process pending QuickBooks invoice queue.'
       setBatchModalError(msg)
       setErrorMsg(msg)
+      if (isAdmin) loadQboStatus()
     } finally {
       setSyncingBatch(false)
     }
@@ -150,16 +192,88 @@ export default function InvoiceTable({ invoices = [], onInvoicesChanged }) {
       )}
 
       {errorMsg && (
-        <div className="alert" style={{ margin: 0 }}>
-          {errorMsg}
+        <div
+          className="alert"
+          style={{
+            margin: 0,
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: '12px',
+          }}
+        >
+          <span>{errorMsg}</span>
+          {isAdmin && errorMsg.toLowerCase().includes('not connected') && (
+            <button
+              type="button"
+              className="primary-action"
+              style={{ padding: '6px 14px', fontSize: '0.8rem' }}
+              onClick={handleConnectQuickBooks}
+            >
+              Connect QuickBooks Sandbox
+            </button>
+          )}
         </div>
       )}
 
       <section className="data-section">
-        <SectionHeader
-          count={filteredInvoices.length}
-          alert={isAdmin ? `${attentionCount} needing QuickBooks sync or email delivery` : 'Read-only invoice & delivery status'}
-        />
+        {isAdmin ? (
+          <div className="section-toolbar">
+            <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+              <div>
+                <span className="record-count">{filteredInvoices.length} records</span>
+                <span className="sync-label">
+                  {attentionCount} needing QuickBooks sync or email delivery
+                </span>
+              </div>
+              {qboStatus.loading ? (
+                <Status value="Pending" />
+              ) : qboStatus.error ? (
+                <span title={qboStatus.error}>
+                  <Status value="Unavailable" />
+                </span>
+              ) : qboStatus.connected ? (
+                <span title={qboStatus.realmId ? `Sandbox Realm: ${qboStatus.realmId}` : ''}>
+                  <Status value="Connected" />
+                </span>
+              ) : (
+                <Status value="Disconnected" />
+              )}
+              {qboStatus.connected && qboStatus.realmId && (
+                <span className="muted-code">Realm {qboStatus.realmId}</span>
+              )}
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+              {qboStatus.error && (
+                <button
+                  type="button"
+                  className="quiet-button"
+                  onClick={loadQboStatus}
+                  disabled={qboStatus.loading}
+                >
+                  Retry QBO Status
+                </button>
+              )}
+              {!qboStatus.loading && !qboStatus.connected && (
+                <button
+                  type="button"
+                  className="primary-action"
+                  style={{ padding: '7px 14px', fontSize: '0.8rem' }}
+                  onClick={handleConnectQuickBooks}
+                >
+                  Connect QuickBooks Sandbox
+                </button>
+              )}
+            </div>
+          </div>
+        ) : (
+          <SectionHeader
+            count={filteredInvoices.length}
+            alert="Read-only invoice & delivery status"
+          />
+        )}
 
         <div
           style={{

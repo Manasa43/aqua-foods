@@ -383,7 +383,7 @@ def callback():
     finally:
         conn.close()
 
-    frontend_url = os.getenv("FRONTEND_URL", "http://localhost:5173")
+    frontend_url = os.getenv("FRONTEND_URL", "http://localhost:5173").strip().rstrip("/")
     # If request was via browser, redirect to frontend with success
     if "text/html" in request.headers.get("Accept", ""):
         resp = redirect(f"{frontend_url}/?qbo_connected=true&realmId={realm_id}")
@@ -394,7 +394,7 @@ def callback():
             "realm_id": realm_id,
         })
     resp.delete_cookie(OAUTH_STATE_COOKIE, path="/api/quickbooks")
-    return resp, 200
+    return resp
 
 
 @quickbooks_bp.get("/status")

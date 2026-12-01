@@ -344,7 +344,11 @@ export async function createCustomerApi(payload) {
   })
 }
 
-// QuickBooks Customer Integration (Admin Only)
+// QuickBooks Integration (Admin Only)
+export function getQboConnectUrl() {
+  return buildApiUrl('/api/quickbooks/connect')
+}
+
 export async function getQboStatusApi() {
   return apiRequest('/api/quickbooks/status')
 }
