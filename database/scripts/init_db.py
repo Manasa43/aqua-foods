@@ -47,6 +47,7 @@ logger = logging.getLogger("aquafoods.init_db")
 REPO_ROOT = Path(__file__).resolve().parents[2]
 load_dotenv(REPO_ROOT / "backend" / ".env")
 
+AUTH_ADVISORY_LOCK_KEY = 728491034
 SEED_ADVISORY_LOCK_KEY = 728491036
 
 INITIAL_WAREHOUSES = [
@@ -243,7 +244,7 @@ INITIAL_ACCOUNTS = [
 ]
 
 
-def _load_isolated_module(module_name: str, rel_path: str):
+def load_isolated_module(module_name: str, rel_path: str):
     """Load a module directly by file path without importing app.__init__ or routes.py."""
     target_path = REPO_ROOT / rel_path
     if not target_path.is_file():
@@ -258,11 +259,27 @@ def _load_isolated_module(module_name: str, rel_path: str):
     return module
 
 
+_load_isolated_module = load_isolated_module
+
+
+_TABLE_COUNT_QUERIES = {
+    "warehouses": "SELECT COUNT(*) AS cnt FROM warehouses",
+    "products": "SELECT COUNT(*) AS cnt FROM products",
+    "customers": "SELECT COUNT(*) AS cnt FROM customers",
+    "inventory": "SELECT COUNT(*) AS cnt FROM inventory",
+    "accounts": "SELECT COUNT(*) AS cnt FROM accounts",
+}
+
+
 def _table_count(connection, table_name: str) -> int:
-    row = connection.execute(f"SELECT COUNT(*) AS cnt FROM {table_name}").fetchone()
+    query = _TABLE_COUNT_QUERIES.get(table_name)
+    if query is None:
+        raise ValueError(f"Unsupported table for count check: {table_name}")
+    row = connection.execute(query).fetchone()
     if not row:
         return 0
-    return int(row["cnt"] if isinstance(row, dict) else row[0])
+    val = row["cnt"] if isinstance(row, dict) else row[0]
+    return int(val or 0)
 
 
 def seed_initial_master_data(connection) -> Dict[str, int]:
@@ -396,22 +413,22 @@ def initialize_production_database(
     import psycopg
     from psycopg.rows import dict_row
 
-    users_mod = _load_isolated_module("users_isolated", "backend/app/database/users.py")
-    mig_mod = _load_isolated_module("migrations_isolated", "backend/app/database/migrations.py")
-    qbo_mod = _load_isolated_module("quickbooks_isolated", "backend/app/database/quickbooks.py")
+    users_mod = load_isolated_module("users_isolated", "backend/app/database/users.py")
+    mig_mod = load_isolated_module("migrations_isolated", "backend/app/database/migrations.py")
+    qbo_mod = load_isolated_module("quickbooks_isolated", "backend/app/database/quickbooks.py")
 
     with psycopg.connect(resolved_url, row_factory=dict_row) as conn:
         identity = conn.execute(
             "SELECT current_database() AS db_name, current_user AS db_user;"
         ).fetchone()
-        logger.info(
-            "Connected to PostgreSQL database '%s' as '%s'.",
-            identity["db_name"] if isinstance(identity, dict) else identity[0],
-            identity["db_user"] if isinstance(identity, dict) else identity[1],
-        )
+        if identity:
+            db_name = identity["db_name"] if isinstance(identity, dict) else identity[0]
+            db_user = identity["db_user"] if isinstance(identity, dict) else identity[1]
+            logger.info("Connected to PostgreSQL database '%s' as '%s'.", db_name, db_user)
 
-        # Phase 1: Auth schema (users, password_reset_tokens, indexes)
+        # Phase 1: Auth schema (users, password_reset_tokens, indexes) under advisory lock
         logger.info("Phase 1: Ensuring authentication schema...")
+        conn.execute("SELECT pg_advisory_xact_lock(%s)", (AUTH_ADVISORY_LOCK_KEY,))
         users_mod.ensure_auth_schema(conn)
 
         # Phase 2: Versioned schema migrations (001 through 006)

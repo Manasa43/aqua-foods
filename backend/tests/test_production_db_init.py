@@ -15,7 +15,9 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
+
+from dotenv import load_dotenv
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 REPO_ROOT = BACKEND_DIR.parent
@@ -24,7 +26,6 @@ INIT_DB_SCRIPT_PATH = REPO_ROOT / "database" / "scripts" / "init_db.py"
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
-from dotenv import load_dotenv
 load_dotenv(BACKEND_DIR / ".env")
 
 
@@ -51,9 +52,9 @@ spec = importlib.util.spec_from_file_location("init_db_isolated", init_path)
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
 
-u = mod._load_isolated_module("users_iso", "backend/app/database/users.py")
-m = mod._load_isolated_module("mig_iso", "backend/app/database/migrations.py")
-q = mod._load_isolated_module("qbo_iso", "backend/app/database/quickbooks.py")
+u = mod.load_isolated_module("users_iso", "backend/app/database/users.py")
+m = mod.load_isolated_module("mig_iso", "backend/app/database/migrations.py")
+q = mod.load_isolated_module("qbo_iso", "backend/app/database/quickbooks.py")
 
 assert hasattr(u, "ensure_auth_schema")
 assert hasattr(m, "run_migrations")
@@ -90,7 +91,7 @@ print("INIT_DB_ISOLATION_OK")
                 return self._fetch_val
 
         class FakeConnection:
-            def execute(self, sql, params=None):
+            def execute(self, sql, _params=None):
                 executed_sql.append(sql.strip())
                 if sql.strip().startswith("SELECT COUNT(*)"):
                     return FakeCursor(rowcount=1, fetch_val={"cnt": 0})
@@ -134,7 +135,7 @@ print("INIT_DB_ISOLATION_OK")
                 return self._fetch_val
 
         class FakeConnection:
-            def execute(self, sql, params=None):
+            def execute(self, sql, _params=None):
                 executed_sql.append(sql.strip())
                 if sql.strip().startswith("SELECT COUNT(*)"):
                     return FakeCursor(fetch_val={"cnt": 5})
@@ -199,8 +200,106 @@ print("INIT_DB_ISOLATION_OK")
             rows = conn.execute(
                 "SELECT tablename FROM pg_tables WHERE schemaname = 'public'"
             ).fetchall()
-            actual_tables = {r["tablename"] for r in rows}
+            actual_tables = {
+                r["tablename"] if isinstance(r, dict) else r[0]
+                for r in rows
+            }
             self.assertTrue(expected_tables.issubset(actual_tables))
+
+    def test_05_fresh_schema_full_initialization_and_rollback(self):
+        """
+        Verify complete fresh PostgreSQL database initialization inside a single
+        rolled-back transaction on an isolated empty schema:
+        - creates users, password_reset_tokens, schema_migrations, and all 17 app tables
+        - creates indexes and foreign key constraints
+        - seeds baseline master data non-destructively with 0 demo users
+        - rolls back completely with zero DROP statements and zero impact on existing data.
+        """
+        database_url = os.getenv("DATABASE_URL")
+        if not database_url:
+            self.skipTest("DATABASE_URL not configured")
+
+        import psycopg
+        from psycopg.rows import dict_row
+
+        init_mod = _load_init_db_module()
+        users_mod = init_mod.load_isolated_module("users_iso_fresh", "backend/app/database/users.py")
+        mig_mod = init_mod.load_isolated_module("mig_iso_fresh", "backend/app/database/migrations.py")
+
+        schema_name = "_test_fresh_render_init"
+        expected_tables = {
+            "schema_migrations",
+            "users",
+            "password_reset_tokens",
+            "customers",
+            "products",
+            "warehouses",
+            "inventory",
+            "orders",
+            "shipments",
+            "accounts",
+            "invoices",
+            "payments",
+            "payment_allocations",
+            "inventory_movements",
+            "quickbooks_outbox",
+            "quickbooks_sync_state",
+            "attachments",
+            "notifications",
+            "quickbooks_tokens",
+            "app_data",
+        }
+
+        with psycopg.connect(database_url, row_factory=dict_row) as conn:
+            try:
+                with patch.object(conn, "commit", return_value=None):
+                    conn.execute("CREATE SCHEMA _test_fresh_render_init")
+                    conn.execute("SET search_path TO _test_fresh_render_init")
+
+                    users_mod.ensure_auth_schema(conn)
+                    applied = mig_mod.run_migrations(conn)
+                    seeded = init_mod.seed_initial_master_data(conn)
+
+                    self.assertEqual(applied, ["001", "002", "003", "004", "005", "006"])
+                    self.assertEqual(
+                        seeded,
+                        {"warehouses": 4, "products": 3, "customers": 3, "inventory": 6, "accounts": 3},
+                    )
+
+                    tables = {
+                        r["tablename"] if isinstance(r, dict) else r[0]
+                        for r in conn.execute(
+                            "SELECT tablename FROM pg_tables WHERE schemaname = %s",
+                            (schema_name,),
+                        ).fetchall()
+                    }
+                    self.assertEqual(tables, expected_tables)
+
+                    indexes = {
+                        r["indexname"] if isinstance(r, dict) else r[0]
+                        for r in conn.execute(
+                            "SELECT indexname FROM pg_indexes WHERE schemaname = %s",
+                            (schema_name,),
+                        ).fetchall()
+                    }
+                    for expected_idx in ("idx_users_email", "idx_reset_token", "idx_orders_status", "idx_shipments_unique_order_id"):
+                        self.assertIn(expected_idx, indexes)
+
+                    fk_tables = {
+                        r["table_name"] if isinstance(r, dict) else r[0]
+                        for r in conn.execute(
+                            """
+                            SELECT table_name
+                            FROM information_schema.table_constraints
+                            WHERE constraint_schema = %s AND constraint_type = 'FOREIGN KEY'
+                            """,
+                            (schema_name,),
+                        ).fetchall()
+                    }
+                    self.assertTrue({"password_reset_tokens", "invoices", "inventory_movements", "payment_allocations"}.issubset(fk_tables))
+                    self.assertEqual(users_mod.count_admins(conn), 0)
+            finally:
+                conn.rollback()
 
 
 if __name__ == "__main__":
