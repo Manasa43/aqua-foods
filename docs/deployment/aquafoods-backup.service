@@ -1,0 +1,30 @@
+# ==============================================================================
+# AquaFoods Automated PostgreSQL Backup Service Unit Template
+# ==============================================================================
+# Executes compressed, verified custom-format (-Fc) database dumps via
+# database/scripts/backup.py. Generates companion SHA-256 manifests and enforces
+# fail-safe retention policies (default: 7-day retention, minimum 3 backups).
+# ==============================================================================
+
+[Unit]
+Description=AquaFoods Automated PostgreSQL Backup Job
+After=network.target postgresql.service
+Wants=postgresql.service
+
+[Service]
+Type=oneshot
+User=aquafoods
+Group=aquafoods
+WorkingDirectory=/opt/aquafoods
+
+# Secure environment file
+EnvironmentFile=/etc/aquafoods/aquafoods.env
+
+# Execute automated backup utility
+ExecStart=/opt/aquafoods/backend/.venv/bin/python database/scripts/backup.py --backup-dir /var/backups/aquafoods
+
+# Security sandboxing
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true

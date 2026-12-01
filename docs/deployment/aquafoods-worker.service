@@ -1,0 +1,58 @@
+# ==============================================================================
+# AquaFoods QuickBooks Outbox & Payment Worker Service Unit Template
+# ==============================================================================
+# STATUS: NOT APPROVED FOR STARTUP - TEMPLATE ONLY
+#
+# IMPORTANT ARCHITECTURAL NOTICE:
+# ------------------------------------------------------------------------------
+# 1. backend/qbo_worker.py imports backend/app/api/routes.py at module level
+#    (line 40), which triggers initialize_database() and load_master_data()
+#    during Python module import.
+# 2. Executing this worker in a live or rehearsal environment will claim pending
+#    outbox jobs and execute real QuickBooks API queries (Sandbox or Production).
+# 3. The standalone migration runner (database/scripts/migrate.py) DOES NOT alter
+#    or remove these top-level worker import side effects.
+#
+# DO NOT enable or start this service until:
+# 1. Standalone migrations and schema verification have completed.
+# 2. Worker startup and advisory locking have been safely verified.
+# 3. Explicit operational cutover authorization has been granted.
+# ==============================================================================
+
+[Unit]
+Description=AquaFoods QuickBooks Outbox & Payment Synchronization Worker
+After=network.target postgresql.service aquafoods-web.service
+Wants=postgresql.service
+
+[Service]
+Type=simple
+User=aquafoods
+Group=aquafoods
+WorkingDirectory=/opt/aquafoods
+
+# Secure environment file (owned by aquafoods:aquafoods, permissions 0600)
+EnvironmentFile=/etc/aquafoods/aquafoods.env
+
+# Launch standalone continuous polling worker daemon
+# Default: polls invoice outbox every 10s, payment sync every 30s
+ExecStart=/opt/aquafoods/backend/.venv/bin/python backend/qbo_worker.py --poll-interval 10 --payment-interval 30
+
+# Process lifecycle and continuous restart policy
+Restart=always
+RestartSec=10s
+
+# Clean signal delivery for bounded shutdown (shutdown_event)
+KillSignal=SIGTERM
+TimeoutStopSec=20s
+
+# Security sandboxing
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+
+# Standard file descriptor limits
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

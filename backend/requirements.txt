@@ -1,0 +1,11 @@
+Flask
+flask-cors
+psycopg[binary]
+psycopg_pool
+python-dotenv
+cryptography
+google-genai
+httpx
+PyJWT
+requests
+waitress==3.0.2

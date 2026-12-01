@@ -1,0 +1,782 @@
+/* ==========================================================================
+   AquaFoods - Professional Role-Based Dashboard Design System
+   Color Palette: Deep ocean blue, navy, teal, white, light gray
+   ========================================================================== */
+
+:root {
+  --dash-ocean-deep: #091f38;
+  --dash-ocean-navy: #061527;
+  --dash-ocean-blue: #0284c7;
+  --dash-ocean-light: #e0f2fe;
+  --dash-teal: #0d9488;
+  --dash-teal-light: #ccfbf1;
+  --dash-teal-dark: #0f766e;
+  --dash-emerald: #10b981;
+  --dash-amber: #f59e0b;
+  --dash-coral: #ef4444;
+  --dash-slate-dark: #0f172a;
+  --dash-slate-muted: #576f85;
+  --dash-slate-border: #d8e3ed;
+  --dash-card-bg: #ffffff;
+  --dash-wash: #f0f5fa;
+}
+
+/* Dashboard Container */
+.dashboard-container {
+  display: flex;
+  flex-direction: column;
+  gap: 26px;
+  width: 100%;
+  animation: fadeIn 0.25s ease-out;
+}
+
+@keyframes fadeIn {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+/* --------------------------------------------------------------------------
+   Role Hero Banners
+   -------------------------------------------------------------------------- */
+.dashboard-hero {
+  position: relative;
+  overflow: hidden;
+  border-radius: 14px;
+  padding: 28px 32px;
+  color: #ffffff;
+  box-shadow: 0 12px 30px rgba(9, 31, 56, 0.16);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 20px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.dashboard-hero.admin-hero {
+  background: linear-gradient(135deg, #091f38 0%, #0a2f4c 50%, #0d4a5e 100%);
+}
+
+.dashboard-hero.sales-hero {
+  background: linear-gradient(135deg, #062f2d 0%, #0f4e4a 50%, #0c4a6e 100%);
+}
+
+.dashboard-hero.warehouse-hero {
+  background: linear-gradient(135deg, #1e293b 0%, #1e3a5f 50%, #0f4c5c 100%);
+}
+
+.dashboard-hero::after {
+  content: '';
+  position: absolute;
+  top: -40px;
+  right: -40px;
+  width: 220px;
+  height: 220px;
+  background: radial-gradient(circle, rgba(20, 184, 166, 0.18) 0%, transparent 70%);
+  pointer-events: none;
+  border-radius: 50%;
+}
+
+.hero-content {
+  position: relative;
+  z-index: 1;
+  max-width: 620px;
+}
+
+.hero-role-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 20px;
+  font-size: 0.7rem;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  margin-bottom: 8px;
+}
+
+.hero-role-badge.admin {
+  background: rgba(141, 190, 176, 0.18);
+  color: #99f6e4;
+  border: 1px solid rgba(153, 246, 228, 0.35);
+}
+
+.hero-role-badge.sales {
+  background: rgba(56, 189, 248, 0.18);
+  color: #7dd3fc;
+  border: 1px solid rgba(125, 211, 252, 0.35);
+}
+
+.hero-role-badge.warehouse {
+  background: rgba(245, 158, 11, 0.18);
+  color: #fcd34d;
+  border: 1px solid rgba(252, 211, 77, 0.35);
+}
+
+.hero-title {
+  margin: 0 0 6px 0;
+  font-size: 1.65rem;
+  font-weight: 700;
+  color: #ffffff;
+  letter-spacing: -0.02em;
+}
+
+.hero-desc {
+  margin: 0;
+  font-size: 0.88rem;
+  line-height: 1.5;
+  color: #cbd5e1;
+}
+
+.hero-actions {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.hero-btn {
+  padding: 10px 18px;
+  border-radius: 8px;
+  font-size: 0.84rem;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  transition: all 0.2s ease;
+  border: none;
+}
+
+.hero-btn.primary {
+  background: linear-gradient(135deg, #0d9488 0%, #0284c7 100%);
+  color: #ffffff;
+  box-shadow: 0 4px 14px rgba(2, 132, 199, 0.35);
+}
+
+.hero-btn.primary:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 6px 18px rgba(2, 132, 199, 0.45);
+}
+
+.hero-btn.primary.amber {
+  background: linear-gradient(135deg, #f59e0b 0%, #d97706 100%);
+  color: #ffffff;
+  box-shadow: 0 4px 14px rgba(217, 119, 6, 0.35);
+}
+
+.hero-btn.primary.amber:hover {
+  box-shadow: 0 6px 18px rgba(217, 119, 6, 0.45);
+}
+
+.hero-btn.secondary {
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  backdrop-filter: blur(4px);
+}
+
+.hero-btn.secondary:hover {
+  background: rgba(255, 255, 255, 0.2);
+  border-color: rgba(255, 255, 255, 0.4);
+}
+
+/* --------------------------------------------------------------------------
+   KPI Metric Cards
+   -------------------------------------------------------------------------- */
+.dashboard-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 16px;
+}
+
+.kpi-metric-card {
+  position: relative;
+  padding: 20px;
+  background: #ffffff;
+  border: 1px solid var(--dash-slate-border);
+  border-radius: 12px;
+  box-shadow: 0 4px 14px rgba(9, 31, 56, 0.04);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  transition: all 0.2s ease;
+  overflow: hidden;
+}
+
+.kpi-metric-card:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 8px 24px rgba(9, 31, 56, 0.08);
+  border-color: #bcd0e0;
+}
+
+.kpi-metric-card::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  background: #0284c7;
+}
+
+.kpi-metric-card.teal::before { background: #0d9488; }
+.kpi-metric-card.warning::before { background: #f59e0b; }
+.kpi-metric-card.success::before { background: #10b981; }
+.kpi-metric-card.alert::before { background: #ef4444; }
+.kpi-metric-card.indigo::before { background: #6366f1; }
+
+.kpi-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 12px;
+}
+
+.kpi-label-text {
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--dash-slate-muted);
+}
+
+.kpi-icon-pill {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  font-size: 0.85rem;
+  background: #f1f5f9;
+  color: #0f172a;
+}
+
+.kpi-metric-card.teal .kpi-icon-pill { background: #ccfbf1; color: #0f766e; }
+.kpi-metric-card.warning .kpi-icon-pill { background: #fef3c7; color: #b45309; }
+.kpi-metric-card.success .kpi-icon-pill { background: #dcfce7; color: #15803d; }
+.kpi-metric-card.alert .kpi-icon-pill { background: #fee2e2; color: #b91c1c; }
+.kpi-metric-card.indigo .kpi-icon-pill { background: #e0e7ff; color: #4338ca; }
+
+.kpi-value {
+  font-size: clamp(1.45rem, 2.2vw, 1.85rem);
+  font-weight: 800;
+  color: #0c1c2e;
+  line-height: 1.1;
+  margin: 0 0 6px 0;
+  letter-spacing: -0.02em;
+}
+
+.kpi-metric-card.warning .kpi-value { color: #b45309; }
+.kpi-metric-card.alert .kpi-value { color: #b91c1c; }
+.kpi-metric-card.success .kpi-value { color: #15803d; }
+
+.kpi-subtext {
+  font-size: 0.74rem;
+  color: var(--dash-slate-muted);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* --------------------------------------------------------------------------
+   Dashboard Layout Grids (2-Col, 3-Col, Full Width)
+   -------------------------------------------------------------------------- */
+.dashboard-grid-2col {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 22px;
+}
+
+.dashboard-grid-3col {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 20px;
+}
+
+@media (max-width: 1024px) {
+  .dashboard-grid-2col,
+  .dashboard-grid-3col {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* --------------------------------------------------------------------------
+   Dashboard Card / Widget Containers
+   -------------------------------------------------------------------------- */
+.dash-card {
+  background: #ffffff;
+  border: 1px solid var(--dash-slate-border);
+  border-radius: 12px;
+  box-shadow: 0 4px 16px rgba(9, 31, 56, 0.04);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.dash-card-header {
+  padding: 18px 24px;
+  background: #ffffff;
+  border-bottom: 1px solid #edf2f7;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.dash-card-title-group {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.dash-card-title {
+  margin: 0;
+  font-size: 0.96rem;
+  font-weight: 700;
+  color: #0c1c2e;
+}
+
+.dash-card-badge {
+  font-size: 0.72rem;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 12px;
+  background: #f1f5f9;
+  color: #475569;
+}
+
+.dash-card-badge.amber { background: #fef3c7; color: #b45309; }
+.dash-card-badge.teal { background: #ccfbf1; color: #0f766e; }
+.dash-card-badge.blue { background: #e0f2fe; color: #0369a1; }
+
+.dash-card-action {
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: #0284c7;
+  background: none;
+  border: none;
+  cursor: pointer;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  transition: color 0.15s ease;
+}
+
+.dash-card-action:hover {
+  color: #0369a1;
+  text-decoration: underline;
+}
+
+.dash-card-body {
+  padding: 22px 24px;
+  flex: 1;
+}
+
+/* --------------------------------------------------------------------------
+   Visual Charts & Analytics Elements
+   -------------------------------------------------------------------------- */
+.chart-box {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+/* Progress / Distribution Stacked Bar */
+.status-bar-wrap {
+  width: 100%;
+  height: 12px;
+  border-radius: 6px;
+  background: #e2e8f0;
+  display: flex;
+  overflow: hidden;
+}
+
+.status-bar-segment {
+  height: 100%;
+  transition: width 0.3s ease;
+}
+
+.status-bar-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+}
+
+.legend-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 0.78rem;
+  color: #475569;
+}
+
+.legend-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.legend-count {
+  font-weight: 700;
+  color: #0f172a;
+}
+
+/* SVG Donut Layout */
+.donut-layout {
+  display: flex;
+  align-items: center;
+  gap: 28px;
+  flex-wrap: wrap;
+}
+
+.donut-svg-wrap {
+  position: relative;
+  width: 140px;
+  height: 140px;
+  flex-shrink: 0;
+}
+
+.donut-center-text {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.donut-center-val {
+  font-size: 1.5rem;
+  font-weight: 800;
+  color: #0c1c2e;
+  line-height: 1;
+}
+
+.donut-center-lbl {
+  font-size: 0.65rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  color: var(--dash-slate-muted);
+  margin-top: 2px;
+}
+
+.donut-breakdown-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1;
+  min-width: 180px;
+}
+
+.breakdown-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 0.82rem;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: #f8fafc;
+}
+
+.breakdown-row-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Warehouse Meter Bars */
+.warehouse-meter-list {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.warehouse-meter-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.meter-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 0.8rem;
+}
+
+.meter-name {
+  font-weight: 700;
+  color: #1e293b;
+}
+
+.meter-val {
+  color: var(--dash-slate-muted);
+  font-weight: 600;
+}
+
+.meter-track {
+  width: 100%;
+  height: 8px;
+  border-radius: 4px;
+  background: #e2e8f0;
+  overflow: hidden;
+}
+
+.meter-fill {
+  height: 100%;
+  border-radius: 4px;
+  background: linear-gradient(90deg, #0d9488 0%, #0284c7 100%);
+  transition: width 0.4s ease;
+}
+
+/* --------------------------------------------------------------------------
+   Shipment Pipeline Visual Tracker
+   -------------------------------------------------------------------------- */
+.shipment-pipeline {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 12px;
+  position: relative;
+  margin-top: 8px;
+}
+
+.pipeline-step {
+  padding: 14px;
+  border-radius: 10px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  position: relative;
+  transition: all 0.2s ease;
+}
+
+.pipeline-step.active {
+  border-color: #0284c7;
+  background: #f0f9ff;
+}
+
+.pipeline-step-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.pipeline-step-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #cbd5e1;
+}
+
+.pipeline-step.active .pipeline-step-dot {
+  background: #0284c7;
+  box-shadow: 0 0 0 3px rgba(2, 132, 199, 0.2);
+}
+
+.pipeline-step-count {
+  font-size: 1.15rem;
+  font-weight: 800;
+  color: #0f172a;
+}
+
+.pipeline-step-title {
+  font-size: 0.74rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  color: #475569;
+}
+
+@media (max-width: 680px) {
+  .shipment-pipeline {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+
+/* --------------------------------------------------------------------------
+   Table Styling & Row Actions
+   -------------------------------------------------------------------------- */
+.dash-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.dash-table {
+  width: 100%;
+  min-width: 680px;
+  border-collapse: collapse;
+  text-align: left;
+}
+
+.dash-table th {
+  padding: 12px 18px;
+  background: #f8fafc;
+  color: #64748b;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  border-bottom: 1px solid #e2e8f0;
+}
+
+.dash-table td {
+  padding: 14px 18px;
+  border-bottom: 1px solid #f1f5f9;
+  font-size: 0.84rem;
+  color: #334155;
+  vertical-align: middle;
+}
+
+.dash-table tr.clickable-row {
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+
+.dash-table tr.clickable-row:hover {
+  background-color: #f8fafc;
+}
+
+.table-cell-title {
+  font-weight: 700;
+  color: #0f172a;
+  display: block;
+}
+
+.table-cell-sub {
+  font-size: 0.74rem;
+  color: #64748b;
+  display: block;
+  margin-top: 2px;
+}
+
+.table-action-btn {
+  padding: 6px 12px;
+  border-radius: 6px;
+  font-size: 0.76rem;
+  font-weight: 700;
+  border: none;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  transition: all 0.15s ease;
+}
+
+.table-action-btn.approve {
+  background: #10b981;
+  color: #ffffff;
+}
+
+.table-action-btn.approve:hover:not(:disabled) {
+  background: #059669;
+}
+
+.table-action-btn.reject {
+  background: #ef4444;
+  color: #ffffff;
+}
+
+.table-action-btn.reject:hover:not(:disabled) {
+  background: #dc2626;
+}
+
+.table-action-btn.details {
+  background: #e0f2fe;
+  color: #0369a1;
+  border: 1px solid #bae6fd;
+}
+
+.table-action-btn.details:hover {
+  background: #bae6fd;
+}
+
+.table-action-btn.stage {
+  background: #f59e0b;
+  color: #1e293b;
+  font-weight: 800;
+}
+
+.table-action-btn.stage:hover {
+  background: #d97706;
+  color: #ffffff;
+}
+
+/* Quick Action Badges */
+.quick-action-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 12px;
+}
+
+.quick-action-tile {
+  padding: 14px;
+  border-radius: 10px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  cursor: pointer;
+  text-align: left;
+  transition: all 0.2s ease;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.quick-action-tile:hover {
+  background: #ffffff;
+  border-color: #0284c7;
+  transform: translateY(-2px);
+  box-shadow: 0 4px 12px rgba(2, 132, 199, 0.1);
+}
+
+.quick-action-tile strong {
+  font-size: 0.84rem;
+  color: #0f172a;
+}
+
+.quick-action-tile span {
+  font-size: 0.72rem;
+  color: #64748b;
+}
+
+/* Empty States */
+.dash-empty-state {
+  padding: 38px 24px;
+  text-align: center;
+  color: #64748b;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.dash-empty-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: #f1f5f9;
+  display: grid;
+  place-items: center;
+  font-size: 1.3rem;
+  color: #94a3b8;
+  margin-bottom: 4px;
+}
+
+.dash-empty-title {
+  font-size: 0.92rem;
+  font-weight: 700;
+  color: #1e293b;
+}
+
+.dash-empty-desc {
+  font-size: 0.78rem;
+  max-width: 320px;
+}

@@ -1,0 +1,207 @@
+import uuid
+from datetime import datetime, timezone
+
+
+def ensure_auth_schema(connection):
+    """Ensure the users and password_reset_tokens tables exist."""
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS users (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            email TEXT UNIQUE NOT NULL,
+            password_hash TEXT NOT NULL,
+            role TEXT NOT NULL,
+            is_active BOOLEAN DEFAULT TRUE,
+            created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+        )
+        """
+    )
+
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS password_reset_tokens (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            token TEXT NOT NULL,
+            expires_at TIMESTAMP WITH TIME ZONE NOT NULL,
+            used BOOLEAN DEFAULT FALSE,
+            created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+        )
+        """
+    )
+
+    # Ensure index on email and token for fast lookup
+    connection.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_users_email ON users (email)
+        """
+    )
+    connection.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_reset_token ON password_reset_tokens (token)
+        """
+    )
+    connection.commit()
+
+
+def get_user_by_id(connection, user_id):
+    """Retrieve user by ID."""
+    row = connection.execute(
+        """
+        SELECT id, name, email, password_hash, role, is_active, created_at, updated_at
+        FROM users
+        WHERE id = %s
+        """,
+        (user_id,)
+    ).fetchone()
+    return dict(row) if row else None
+
+
+def get_user_by_email(connection, email):
+    """Retrieve user by normalized email."""
+    if not email:
+        return None
+    normalized_email = email.strip().lower()
+    row = connection.execute(
+        """
+        SELECT id, name, email, password_hash, role, is_active, created_at, updated_at
+        FROM users
+        WHERE LOWER(email) = %s
+        """,
+        (normalized_email,)
+    ).fetchone()
+    return dict(row) if row else None
+
+
+def create_user(connection, name, email, password_hash, role, is_active=True, user_id=None):
+    """Create a new user."""
+    uid = user_id or f"USR-{uuid.uuid4().hex[:10].upper()}"
+    normalized_email = email.strip().lower()
+    now = datetime.now(timezone.utc)
+
+    connection.execute(
+        """
+        INSERT INTO users (id, name, email, password_hash, role, is_active, created_at, updated_at)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+        ON CONFLICT (email) DO UPDATE SET
+            name = EXCLUDED.name,
+            password_hash = EXCLUDED.password_hash,
+            role = EXCLUDED.role,
+            is_active = EXCLUDED.is_active,
+            updated_at = EXCLUDED.updated_at
+        """,
+        (uid, name.strip(), normalized_email, password_hash, role.upper().strip(), is_active, now, now)
+    )
+    connection.commit()
+    return get_user_by_email(connection, normalized_email)
+
+
+def update_user_password(connection, user_id, password_hash):
+    """Update user password hash."""
+    now = datetime.now(timezone.utc)
+    connection.execute(
+        """
+        UPDATE users
+        SET password_hash = %s, updated_at = %s
+        WHERE id = %s
+        """,
+        (password_hash, now, user_id)
+    )
+    connection.commit()
+
+
+def list_users(connection):
+    """List all active users safely (without password hashes)."""
+    rows = connection.execute(
+        """
+        SELECT id, name, email, role, is_active, created_at, updated_at
+        FROM users
+        ORDER BY created_at ASC
+        """
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def update_user_profile(connection, user_id, name=None, role=None, is_active=None):
+    """Update name, role, and/or is_active of a user."""
+    updates = []
+    params = []
+    if name is not None:
+        updates.append("name = %s")
+        params.append(name.strip())
+    if role is not None:
+        updates.append("role = %s")
+        params.append(role.upper().strip())
+    if is_active is not None:
+        updates.append("is_active = %s")
+        params.append(bool(is_active))
+
+    if not updates:
+        return get_user_by_id(connection, user_id)
+
+    updates.append("updated_at = %s")
+    params.append(datetime.now(timezone.utc))
+
+    params.append(user_id)
+    sql = f"UPDATE users SET {', '.join(updates)} WHERE id = %s"
+    connection.execute(sql, tuple(params))
+    connection.commit()
+    return get_user_by_id(connection, user_id)
+
+
+def count_admins(connection):
+    """Count number of active ADMIN users."""
+    row = connection.execute(
+        """
+        SELECT COUNT(*) as count
+        FROM users
+        WHERE role = 'ADMIN' AND is_active = TRUE
+        """
+    ).fetchone()
+    return row['count'] if row else 0
+
+
+
+def create_password_reset_token(connection, user_id, token, expires_at):
+    """Store a password reset token for a user."""
+    token_id = f"RST-{uuid.uuid4().hex[:12].upper()}"
+    now = datetime.now(timezone.utc)
+    connection.execute(
+        """
+        INSERT INTO password_reset_tokens (id, user_id, token, expires_at, used, created_at)
+        VALUES (%s, %s, %s, %s, FALSE, %s)
+        """,
+        (token_id, user_id, token, expires_at, now)
+    )
+    connection.commit()
+    return token_id
+
+
+def get_password_reset_token(connection, token):
+    """Retrieve an active, unused password reset token."""
+    row = connection.execute(
+        """
+        SELECT id, user_id, token, expires_at, used, created_at
+        FROM password_reset_tokens
+        WHERE token = %s
+        ORDER BY created_at DESC
+        LIMIT 1
+        """,
+        (token,)
+    ).fetchone()
+    return dict(row) if row else None
+
+
+def mark_password_reset_token_used(connection, token_id):
+    """Mark a password reset token as used."""
+    connection.execute(
+        """
+        UPDATE password_reset_tokens
+        SET used = TRUE
+        WHERE id = %s
+        """,
+        (token_id,)
+    )
+    connection.commit()

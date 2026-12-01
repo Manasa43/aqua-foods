@@ -1,0 +1,60 @@
+# ==============================================================================
+# AquaFoods Waitress Web Service Unit Template
+# ==============================================================================
+# STATUS: NOT APPROVED FOR STARTUP - TEMPLATE ONLY
+#
+# IMPORTANT ARCHITECTURAL NOTICE:
+# ------------------------------------------------------------------------------
+# Startup database migrations inside backend/app/api/routes.py are disabled by default
+# and strictly locked out in production (APP_ENV=production).
+#
+# Migrations must be executed out-of-band via database/scripts/migrate.py
+# before starting this service.
+#
+# DO NOT enable or start this service in production until:
+# 1. Standalone database migrations have been executed and verified.
+# 2. Staging recovery rehearsals have been verified against an isolated database.
+# 3. Explicit operational cutover authorization has been granted.
+# ==============================================================================
+
+[Unit]
+Description=AquaFoods Waitress Web Service (Single-Threaded Production WSGI)
+After=network.target postgresql.service
+Wants=postgresql.service
+
+[Service]
+Type=simple
+User=aquafoods
+Group=aquafoods
+WorkingDirectory=/opt/aquafoods
+
+# Application environment declaration and secure configuration file
+# (owned by aquafoods:aquafoods, permissions 0600)
+Environment=APP_ENV=production
+EnvironmentFile=/etc/aquafoods/aquafoods.env
+
+# Launch Waitress single-threaded production server
+ExecStart=/opt/aquafoods/backend/.venv/bin/python backend/wsgi.py
+
+# Process lifecycle and restart policy
+Restart=on-failure
+RestartSec=5s
+
+# Clean signal delivery for graceful shutdown
+KillSignal=SIGTERM
+
+# Waitress internal drain timeout is 15.0s (WAITRESS_SHUTDOWN_TIMEOUT).
+# TimeoutStopSec=25s provides a 10-second safety buffer before systemd sends SIGKILL.
+TimeoutStopSec=25s
+
+# Security sandboxing
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+
+# Standard file descriptor limits
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

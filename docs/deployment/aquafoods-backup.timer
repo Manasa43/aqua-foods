@@ -1,0 +1,18 @@
+# ==============================================================================
+# AquaFoods Automated PostgreSQL Backup Timer Template
+# ==============================================================================
+# Triggers aquafoods-backup.service daily at 02:00:00 UTC.
+# Persistent=true ensures missed runs during downtime fire immediately upon boot.
+# ==============================================================================
+
+[Unit]
+Description=AquaFoods Automated Daily PostgreSQL Backup Timer
+After=time-sync.target
+
+[Timer]
+OnCalendar=*-*-* 02:00:00 UTC
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target

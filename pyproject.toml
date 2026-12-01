@@ -1,0 +1,7 @@
+[tool.pyrefly]
+search_path = [
+    "backend",
+    "backend/.venv/Lib/site-packages",
+    "backend/app",
+    "."
+]

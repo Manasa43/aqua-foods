@@ -1,0 +1,39 @@
+# Python
+__pycache__/
+.pycache/
+backend/.pycache/
+*.py[cod]
+*.pyo
+*.pyd
+backend/data/*.db
+.venv/
+venv/
+.env
+.env.*
+!.env.example
+!.env.production.example
+
+# Database backups & logs
+database/backups/
+*.dump
+*.dump.sha256
+logs/
+backend/logs/
+
+# Node / frontend
+node_modules/
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# OS/editor
+.DS_Store
+.vscode/
+.idea/
+*.swp
+*.swo

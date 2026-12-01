@@ -1,0 +1,44 @@
+/**
+ * Operations utility helpers for stock and entity lookups.
+ */
+
+/**
+ * Cleanly format numbers and quantities with thousands separators and rounded decimals.
+ * Prevents IEEE-754 binary floating-point artifacts like 1852.8700000000001.
+ */
+export function formatQuantity(value, decimals = 2) {
+  if (value === null || value === undefined || isNaN(value)) return '0'
+  const num = Number(value)
+  const rounded = Number(num.toFixed(decimals))
+  return rounded.toLocaleString(undefined, {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: decimals,
+  })
+}
+
+/**
+ * Calculates available stock (on-hand quantity minus reserved stock).
+ * Enforces that reserved stock is non-negative and available stock is never negative.
+ */
+export function getAvailableStock(item) {
+  if (!item) return 0
+  const qty = Number(item.quantity) || 0
+  const reserved = Math.max(0, Number(item.reserved) || 0)
+  return Math.max(0, Number((qty - reserved).toFixed(2)))
+}
+
+export function isLowStock(item) {
+  if (!item) return false
+  const available = getAvailableStock(item)
+  const reorder = Number(item.reorder_level) || 0
+  return available <= reorder
+}
+
+export function findProduct(products, id) {
+  return products?.find((item) => item.id === id) || { name: id }
+}
+
+export function findWarehouse(warehouses, id) {
+  return warehouses?.find((item) => item.id === id) || { name: id }
+}
+
