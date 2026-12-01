@@ -1,9 +1,18 @@
+const DEFAULT_PRODUCTION_API_URL = 'https://aqua-foods-backend.onrender.com'
+
+export function normalizeApiBase(rawUrl) {
+  return String(rawUrl || '')
+    .trim()
+    .replace(/\/+$/, '')
+    .replace(/\/api$/i, '')
+}
+
 export function resolveApiBase() {
   const envUrl = typeof import.meta !== 'undefined' ? import.meta?.env?.VITE_API_URL : undefined
   const isProd = typeof import.meta !== 'undefined' && Boolean(import.meta?.env?.PROD)
 
-  // When VITE_API_URL is explicitly configured
-  if (typeof envUrl === 'string') {
+  // When VITE_API_URL is explicitly configured and non-empty
+  if (typeof envUrl === 'string' && envUrl.trim()) {
     const trimmed = envUrl.trim()
     // Fail-closed security guard: Production builds must never embed localhost
     if (isProd && (trimmed.includes('localhost') || trimmed.includes('127.0.0.1'))) {
@@ -12,13 +21,13 @@ export function resolveApiBase() {
         `Production builds must target the production domain or use same-origin relative URLs.`
       )
     }
-    // Remove trailing slash if present
-    return trimmed.replace(/\/+$/, '')
+    // Remove trailing slashes and any trailing /api to prevent /api/api/... duplication
+    return normalizeApiBase(trimmed)
   }
 
-  // In production mode with no VITE_API_URL provided, default to same-origin relative URLs ("")
+  // In production mode with no VITE_API_URL provided, target the deployed Render backend
   if (isProd) {
-    return ''
+    return DEFAULT_PRODUCTION_API_URL
   }
 
   // In development mode, default to local backend
@@ -26,6 +35,19 @@ export function resolveApiBase() {
 }
 
 export const apiBase = resolveApiBase()
+
+export function buildApiUrl(path, base = apiBase) {
+  const normalizedBase = normalizeApiBase(base)
+  const rawPath = String(path || '')
+  const normalizedPath = rawPath.startsWith('/') ? rawPath : `/${rawPath}`
+  if (
+    normalizedBase.endsWith('/api') &&
+    (normalizedPath === '/api' || normalizedPath.startsWith('/api/'))
+  ) {
+    return `${normalizedBase}${normalizedPath.slice(4)}`
+  }
+  return `${normalizedBase}${normalizedPath}`
+}
 
 const TOKEN_KEY = 'abc_auth_token'
 const USER_KEY = 'abc_auth_user'
@@ -126,7 +148,7 @@ export async function apiRequest(path, options = {}) {
 
   let response
   try {
-    response = await fetch(`${apiBase}${path}`, {
+    response = await fetch(buildApiUrl(path), {
       ...options,
       headers,
     })
