@@ -9,3 +9,4 @@ httpx
 PyJWT
 requests
 waitress==3.0.2
+gunicorn
