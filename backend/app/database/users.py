@@ -1,6 +1,8 @@
 import uuid
 from datetime import datetime, timezone
 
+USER_ADMIN_MUTATION_LOCK_KEY = 728491037
+
 
 def ensure_auth_schema(connection):
     """Ensure the users and password_reset_tokens tables exist."""
@@ -112,15 +114,27 @@ def update_user_password(connection, user_id, password_hash):
     connection.commit()
 
 
-def list_users(connection):
-    """List all active users safely (without password hashes)."""
-    rows = connection.execute(
-        """
-        SELECT id, name, email, role, is_active, created_at, updated_at
-        FROM users
-        ORDER BY created_at ASC
-        """
-    ).fetchall()
+def list_users(connection, role=None):
+    """List users safely (without password hashes), optionally filtered by role."""
+    if role:
+        normalized_role = str(role).upper().strip()
+        rows = connection.execute(
+            """
+            SELECT id, name, email, role, is_active, created_at, updated_at
+            FROM users
+            WHERE UPPER(role) = %s
+            ORDER BY created_at ASC
+            """,
+            (normalized_role,),
+        ).fetchall()
+    else:
+        rows = connection.execute(
+            """
+            SELECT id, name, email, role, is_active, created_at, updated_at
+            FROM users
+            ORDER BY created_at ASC
+            """
+        ).fetchall()
     return [dict(row) for row in rows]
 
 
@@ -160,7 +174,74 @@ def count_admins(connection):
         WHERE role = 'ADMIN' AND is_active = TRUE
         """
     ).fetchone()
-    return row['count'] if row else 0
+    if not row:
+        return 0
+    return int(row["count"] if isinstance(row, dict) else row[0])
+
+
+def update_user_safely(
+    connection,
+    user_id,
+    actor_user_id=None,
+    name=None,
+    role=None,
+    is_active=None,
+    require_admin_target=False,
+):
+    """
+    Atomically update a user profile while enforcing self-lockout and
+    last-active-administrator guards under a transaction advisory lock.
+    Returns (updated_user, error_message, status_code).
+    """
+    if getattr(connection, "autocommit", False):
+        connection.autocommit = False
+
+    connection.execute("SELECT pg_advisory_xact_lock(%s)", (USER_ADMIN_MUTATION_LOCK_KEY,))
+
+    target_user = get_user_by_id(connection, user_id)
+    if not target_user:
+        connection.rollback()
+        return None, "User not found", 404
+
+    target_role = str(target_user.get("role", "")).upper().strip()
+    target_is_admin = target_role == "ADMIN"
+    target_is_active = bool(target_user.get("is_active", False))
+
+    if require_admin_target and not target_is_admin:
+        connection.rollback()
+        return None, "Target user is not an administrator account", 400
+
+    normalized_role = str(role).upper().strip() if role is not None else None
+
+    if is_active is False:
+        if actor_user_id and actor_user_id == user_id:
+            connection.rollback()
+            return None, "You cannot deactivate your own account", 400
+
+        if target_is_admin and target_is_active and count_admins(connection) <= 1:
+            connection.rollback()
+            return None, "Cannot deactivate the only active administrator in the system", 400
+
+    if normalized_role is not None and normalized_role != "ADMIN" and target_is_admin:
+        if actor_user_id and actor_user_id == user_id:
+            connection.rollback()
+            return None, "You cannot change your own administrator role", 400
+
+        if target_is_active and count_admins(connection) <= 1:
+            connection.rollback()
+            return None, "Cannot demote the only active administrator in the system", 400
+
+    updated = update_user_profile(
+        connection=connection,
+        user_id=user_id,
+        name=name,
+        role=normalized_role,
+        is_active=is_active,
+    )
+    if not updated:
+        return None, "Failed to update user profile", 500
+
+    return updated, "", 200
 
 
 

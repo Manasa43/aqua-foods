@@ -242,8 +242,9 @@ export async function resetPasswordApi(token, password) {
 }
 
 // User Management (Admin Only)
-export async function fetchUsersApi() {
-  return apiRequest('/api/auth/users')
+export async function fetchUsersApi(role = '') {
+  const query = role ? `?role=${encodeURIComponent(role)}` : ''
+  return apiRequest(`/api/auth/users${query}`)
 }
 
 export async function createUserApi(payload) {
@@ -255,6 +256,24 @@ export async function createUserApi(payload) {
 
 export async function updateUserApi(userId, payload) {
   return apiRequest(`/api/auth/users/${userId}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  })
+}
+
+export async function fetchAdminsApi() {
+  return apiRequest('/api/auth/admins')
+}
+
+export async function createAdminApi(payload) {
+  return apiRequest('/api/auth/admins', {
+    method: 'POST',
+    body: JSON.stringify({ ...payload, role: 'ADMIN' }),
+  })
+}
+
+export async function updateAdminApi(userId, payload) {
+  return apiRequest(`/api/auth/admins/${userId}`, {
     method: 'PATCH',
     body: JSON.stringify(payload),
   })

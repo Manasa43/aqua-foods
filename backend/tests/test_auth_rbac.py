@@ -562,14 +562,14 @@ class AuthRBACTests(unittest.TestCase):
         })
         self.assertEqual(res_suresh_new_login.status_code, 200)
 
-        # 6. Admin cannot create another ADMIN through normal UI API -> 400 Bad Request
-        res_admin_create = self.client.post('/api/auth/users', headers=self.admin_headers, json={
-            'name': 'Rogue Admin',
+        # 6. Invalid role rejected -> 400 Bad Request
+        res_invalid_create = self.client.post('/api/auth/users', headers=self.admin_headers, json={
+            'name': 'Invalid Role User',
             'email': 'rogue@company.com',
-            'role': 'ADMIN',
+            'role': 'SUPER_UNKNOWN',
             'password': 'RoguePassword@123'
         })
-        self.assertEqual(res_admin_create.status_code, 400)
+        self.assertEqual(res_invalid_create.status_code, 400)
 
         # 7. Non-admin cannot create users -> 403 Forbidden
         res_sales_create = self.client.post('/api/auth/users', headers=self.sales_headers, json={
@@ -579,6 +579,268 @@ class AuthRBACTests(unittest.TestCase):
             'password': 'Password@123'
         })
         self.assertEqual(res_sales_create.status_code, 403)
+
+    # ========================================================
+    # I. MULTIPLE ADMIN ACCOUNT MANAGEMENT & GUARDS
+    # ========================================================
+
+    def test_multiple_admin_account_management_lifecycle(self):
+        """
+        Authorized Admin can create multiple Admins, view Admin list, activate/deactivate
+        Admin accounts, enforce last-active-admin & self-lockout protections, block
+        Sales/Warehouse access, and never expose password hashes.
+        """
+        test_emails = (
+            'admin2@company.com',
+            'admin3@company.com',
+            'unauth.admin@company.com',
+            'unauth.admin2@company.com',
+        )
+        conn = get_connection()
+        try:
+            with conn.cursor() as cursor:
+                cursor.execute(
+                    "DELETE FROM users WHERE email = ANY(%s)",
+                    (list(test_emails),),
+                )
+            conn.commit()
+        finally:
+            conn.close()
+
+        me_res = self.client.get('/api/auth/me', headers=self.admin_headers)
+        self.assertEqual(me_res.status_code, 200)
+        admin_self_id = me_res.get_json()['user']['id']
+
+        # 1. Sales & Warehouse cannot access Admin management APIs -> 403 Forbidden
+        for role_headers in (self.sales_headers, self.warehouse_headers):
+            self.assertEqual(self.client.get('/api/auth/admins', headers=role_headers).status_code, 403)
+            self.assertEqual(
+                self.client.post('/api/auth/admins', headers=role_headers, json={
+                    'name': 'Unauth Admin',
+                    'email': 'unauth.admin@company.com',
+                    'password': 'Password@123',
+                }).status_code,
+                403,
+            )
+            self.assertEqual(
+                self.client.post('/api/auth/users', headers=role_headers, json={
+                    'name': 'Unauth Admin 2',
+                    'email': 'unauth.admin2@company.com',
+                    'role': 'ADMIN',
+                    'password': 'Password@123',
+                }).status_code,
+                403,
+            )
+            self.assertEqual(
+                self.client.patch(f"/api/auth/admins/{admin_self_id}", headers=role_headers, json={
+                    'is_active': False,
+                }).status_code,
+                403,
+            )
+
+        # Unauthenticated calls must return 401
+        self.assertEqual(self.client.get('/api/auth/admins').status_code, 401)
+        self.assertEqual(self.client.post('/api/auth/admins', json={}).status_code, 401)
+
+        # 2. Existing Admin creates Admin #2 via /api/auth/users and Admin #3 via /api/auth/admins
+        res_admin2 = self.client.post('/api/auth/users', headers=self.admin_headers, json={
+            'name': 'Second Admin',
+            'email': 'admin2@company.com',
+            'role': 'ADMIN',
+            'password': 'AdminTwoPass@123',
+        })
+        self.assertEqual(res_admin2.status_code, 201)
+        admin2_user = res_admin2.get_json()['user']
+        self.assertEqual(admin2_user['role'], 'ADMIN')
+        self.assertTrue(admin2_user['is_active'])
+        self.assertNotIn('password', admin2_user)
+        self.assertNotIn('password_hash', admin2_user)
+
+        res_admin3 = self.client.post('/api/auth/admins', headers=self.admin_headers, json={
+            'name': 'Third Admin',
+            'email': 'admin3@company.com',
+            'password': 'AdminThreePass@123',
+        })
+        self.assertEqual(res_admin3.status_code, 201)
+        admin3_user = res_admin3.get_json()['user']
+        self.assertEqual(admin3_user['role'], 'ADMIN')
+        self.assertNotIn('password', admin3_user)
+        self.assertNotIn('password_hash', admin3_user)
+
+        # Duplicate admin email must be rejected
+        res_dup = self.client.post('/api/auth/admins', headers=self.admin_headers, json={
+            'name': 'Dup Admin',
+            'email': 'admin2@company.com',
+            'password': 'AnotherPass@123',
+        })
+        self.assertEqual(res_dup.status_code, 400)
+
+        # 3. View list of Admins without password hashes
+        res_admins_list = self.client.get('/api/auth/admins', headers=self.admin_headers)
+        self.assertEqual(res_admins_list.status_code, 200)
+        admins_payload = res_admins_list.get_json()
+        admins_list = admins_payload['admins']
+        emails = {u['email'] for u in admins_list}
+        self.assertIn('admin2@company.com', emails)
+        self.assertIn('admin3@company.com', emails)
+        for u in admins_list:
+            self.assertEqual(u['role'], 'ADMIN')
+            self.assertNotIn('password', u)
+            self.assertNotIn('password_hash', u)
+
+        # Filtered /api/auth/users?role=ADMIN also lists Admins safely
+        res_filtered = self.client.get('/api/auth/users?role=ADMIN', headers=self.admin_headers)
+        self.assertEqual(res_filtered.status_code, 200)
+        for u in res_filtered.get_json()['users']:
+            self.assertEqual(u['role'], 'ADMIN')
+            self.assertNotIn('password_hash', u)
+
+        # 4. Each new Admin can independently log in and access Admin APIs
+        res_login2 = self.client.post('/api/auth/login', json={
+            'email': 'admin2@company.com',
+            'password': 'AdminTwoPass@123',
+        })
+        self.assertEqual(res_login2.status_code, 200)
+        login2_data = res_login2.get_json()
+        self.assertEqual(login2_data['user']['role'], 'ADMIN')
+        self.assertNotIn('password_hash', login2_data['user'])
+        admin2_headers = {'Authorization': f"Bearer {login2_data['token']}"}
+
+        self.assertEqual(self.client.get('/api/auth/admins', headers=admin2_headers).status_code, 200)
+
+        res_login3 = self.client.post('/api/auth/login', json={
+            'email': 'admin3@company.com',
+            'password': 'AdminThreePass@123',
+        })
+        self.assertEqual(res_login3.status_code, 200)
+        admin3_headers = {'Authorization': f"Bearer {res_login3.get_json()['token']}"}
+        self.assertEqual(self.client.get('/api/auth/users', headers=admin3_headers).status_code, 200)
+
+        # 5. Admin cannot deactivate or demote themselves
+        res_self_deact = self.client.patch(
+            f"/api/auth/admins/{admin_self_id}",
+            headers=self.admin_headers,
+            json={'is_active': False},
+        )
+        self.assertEqual(res_self_deact.status_code, 400)
+        self.assertIn('own account', res_self_deact.get_json()['error'].lower())
+
+        res_self_demote = self.client.patch(
+            f"/api/auth/users/{admin_self_id}",
+            headers=self.admin_headers,
+            json={'role': 'SALES_PERSON'},
+        )
+        self.assertEqual(res_self_demote.status_code, 400)
+
+        # Reject non-boolean is_active coercion bypass
+        res_bad_bool = self.client.patch(
+            f"/api/auth/admins/{admin2_user['id']}",
+            headers=self.admin_headers,
+            json={'is_active': 'false'},
+        )
+        self.assertEqual(res_bad_bool.status_code, 400)
+
+        # 6. Admin1 deactivates Admin2 -> Admin2 login & existing JWT are immediately blocked
+        res_deact2 = self.client.patch(
+            f"/api/auth/admins/{admin2_user['id']}",
+            headers=self.admin_headers,
+            json={'is_active': False},
+        )
+        self.assertEqual(res_deact2.status_code, 200)
+        self.assertFalse(res_deact2.get_json()['user']['is_active'])
+        self.assertNotIn('password_hash', res_deact2.get_json()['user'])
+
+        self.assertEqual(
+            self.client.post('/api/auth/login', json={
+                'email': 'admin2@company.com',
+                'password': 'AdminTwoPass@123',
+            }).status_code,
+            403,
+        )
+        # Previously issued token for Admin2 is invalidated
+        self.assertEqual(self.client.get('/api/auth/admins', headers=admin2_headers).status_code, 401)
+
+        # Reactivate Admin2 -> login works again
+        res_react2 = self.client.patch(
+            f"/api/auth/admins/{admin2_user['id']}",
+            headers=self.admin_headers,
+            json={'is_active': True},
+        )
+        self.assertEqual(res_react2.status_code, 200)
+        self.assertTrue(res_react2.get_json()['user']['is_active'])
+        self.assertEqual(
+            self.client.post('/api/auth/login', json={
+                'email': 'admin2@company.com',
+                'password': 'AdminTwoPass@123',
+            }).status_code,
+            200,
+        )
+
+        # 7. Prevent deactivation or demotion of the LAST active Admin
+        # 7. Prevent deactivation or demotion of the LAST active Admin via HTTP & transactional guard
+        from unittest.mock import patch
+        with patch('app.database.users.count_admins', return_value=1):
+            res_last_http = self.client.patch(
+                f"/api/auth/admins/{admin2_user['id']}",
+                headers=self.admin_headers,
+                json={'is_active': False},
+            )
+            self.assertEqual(res_last_http.status_code, 400)
+            self.assertIn('only active administrator', res_last_http.get_json()['error'].lower())
+
+        conn = get_connection()
+        other_active_admins = []
+        try:
+            with conn.cursor() as cursor:
+                cursor.execute(
+                    "SELECT id FROM users WHERE role = 'ADMIN' AND is_active = TRUE AND id <> %s",
+                    (admin2_user['id'],),
+                )
+                other_active_admins = [
+                    r['id'] if isinstance(r, dict) else r[0] for r in cursor.fetchall()
+                ]
+                if other_active_admins:
+                    cursor.execute(
+                        "UPDATE users SET is_active = FALSE WHERE id = ANY(%s)",
+                        (other_active_admins,),
+                    )
+            conn.commit()
+
+            from app.database.users import update_user_safely
+            updated, err, status = update_user_safely(
+                conn,
+                user_id=admin2_user['id'],
+                actor_user_id=admin3_user['id'],
+                is_active=False,
+            )
+            self.assertIsNone(updated)
+            self.assertEqual(status, 400)
+            self.assertIn('only active administrator', err.lower())
+
+            updated_demote, err_demote, status_demote = update_user_safely(
+                conn,
+                user_id=admin2_user['id'],
+                actor_user_id=admin3_user['id'],
+                role='SALES_PERSON',
+            )
+            self.assertIsNone(updated_demote)
+            self.assertEqual(status_demote, 400)
+            self.assertIn('only active administrator', err_demote.lower())
+        finally:
+            if other_active_admins:
+                with conn.cursor() as cursor:
+                    cursor.execute(
+                        "UPDATE users SET is_active = TRUE WHERE id = ANY(%s)",
+                        (other_active_admins,),
+                    )
+                conn.commit()
+            with conn.cursor() as cursor:
+                cursor.execute(
+                    "DELETE FROM users WHERE email = ANY(%s)",
+                    (list(test_emails),),
+                )
+            conn.commit()
+            conn.close()
 
 
 if __name__ == '__main__':

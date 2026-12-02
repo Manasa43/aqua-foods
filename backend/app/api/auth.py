@@ -3,7 +3,6 @@ from datetime import datetime, timedelta, timezone
 from flask import Blueprint, current_app, g, jsonify, request
 
 from ..database.users import (
-    count_admins,
     create_password_reset_token,
     create_user,
     get_password_reset_token,
@@ -12,7 +11,7 @@ from ..database.users import (
     list_users,
     mark_password_reset_token_used,
     update_user_password,
-    update_user_profile,
+    update_user_safely,
 )
 
 from ..services.auth import (
@@ -28,6 +27,155 @@ from ..services.email import send_password_reset_email
 from ..services.rate_limiter import rate_limit
 
 auth_bp = Blueprint("auth", __name__, url_prefix="/api/auth")
+
+ALLOWED_USER_ROLES = {"ADMIN", "SALES_PERSON", "WAREHOUSE_PERSON"}
+
+
+def _serialize_safe_user(user: dict, include_timestamps: bool = True) -> dict:
+    """Return public user fields, strictly excluding password_hash and sensitive secrets."""
+    safe = {
+        "id": user["id"],
+        "name": user["name"],
+        "email": user["email"],
+        "role": user["role"],
+        "is_active": user.get("is_active", True),
+    }
+    if include_timestamps:
+        safe["created_at"] = user.get("created_at")
+        safe["updated_at"] = user.get("updated_at")
+    return safe
+
+
+def _handle_list_users(forced_role: str | None = None, wrap_key: str = "users"):
+    """Shared Admin-only handler to list users or Administrators without password hashes."""
+    requested_role = forced_role or (request.args.get("role") or "").strip().upper() or None
+    if requested_role and requested_role not in ALLOWED_USER_ROLES:
+        return jsonify({"error": f"Invalid role filter '{requested_role}'."}), 400
+
+    conn = get_db_connection()
+    try:
+        users = [_serialize_safe_user(u) for u in list_users(conn, role=requested_role)]
+        body = {wrap_key: users}
+        if wrap_key == "admins":
+            body["total"] = len(users)
+            body["active_count"] = sum(1 for u in users if u.get("is_active"))
+        return jsonify(body), 200
+    finally:
+        conn.close()
+
+
+def _handle_create_user(allowed_roles=ALLOWED_USER_ROLES, default_role: str | None = None):
+    """Shared Admin-only user/admin account creation handler."""
+    payload = request.get_json(silent=True) or {}
+    name = str(payload.get("name", "")).strip()
+    email = str(payload.get("email", "")).strip().lower()
+    raw_role = payload.get("role")
+    role = str(raw_role if raw_role is not None else (default_role or "")).upper().strip()
+    password = str(payload.get("password", "")).strip()
+
+    if not name or not email or not password:
+        return jsonify({
+            "error": "Name, email, and password are required"
+        }), 400
+
+    local_part, _, domain_part = email.partition("@")
+    if not local_part or "." not in domain_part:
+        return jsonify({
+            "error": "Please provide a valid email address"
+        }), 400
+
+    if role not in allowed_roles:
+        allowed_label = ", ".join(sorted(allowed_roles))
+        return jsonify({
+            "error": f"Invalid role '{role}'. Allowed roles: {allowed_label}."
+        }), 400
+
+    if len(password) < 6:
+        return jsonify({
+            "error": "Password must be at least 6 characters in length"
+        }), 400
+
+    conn = get_db_connection()
+    try:
+        existing = get_user_by_email(conn, email)
+        if existing:
+            return jsonify({
+                "error": f"A user with email '{email}' already exists"
+            }), 400
+
+        pwd_hash = hash_password(password)
+        created = create_user(
+            connection=conn,
+            name=name,
+            email=email,
+            password_hash=pwd_hash,
+            role=role,
+            is_active=True,
+        )
+
+        if not created:
+            return jsonify({
+                "error": "Failed to create user record"
+            }), 500
+
+        safe_user = _serialize_safe_user(created)
+        return jsonify({
+            "user": safe_user,
+            "message": f"User {name} created successfully with role {role}"
+        }), 201
+
+    finally:
+        conn.close()
+
+
+def _handle_update_user(user_id: str, require_admin_target: bool = False):
+    """Shared Admin-only handler to update user or Admin account details and activation status."""
+    payload = request.get_json(silent=True) or {}
+    name = payload.get("name")
+    role = payload.get("role")
+    is_active = payload.get("is_active")
+
+    if name is not None:
+        name = str(name).strip()
+        if not name:
+            return jsonify({"error": "Name cannot be empty"}), 400
+
+    if is_active is not None and not isinstance(is_active, bool):
+        return jsonify({"error": "is_active must be a boolean"}), 400
+
+    if role is not None:
+        role = str(role).upper().strip()
+        if role not in ALLOWED_USER_ROLES:
+            return jsonify({
+                "error": f"Invalid role '{role}'."
+            }), 400
+        if require_admin_target and role != "ADMIN":
+            return jsonify({
+                "error": "Administrator management endpoint requires role ADMIN."
+            }), 400
+
+    conn = get_db_connection()
+    try:
+        actor_id = g.current_user.get("id") if getattr(g, "current_user", None) else None
+        updated, err_msg, status_code = update_user_safely(
+            connection=conn,
+            user_id=user_id,
+            actor_user_id=actor_id,
+            name=name,
+            role=role,
+            is_active=is_active,
+            require_admin_target=require_admin_target,
+        )
+        if err_msg:
+            return jsonify({"error": err_msg}), status_code
+
+        return jsonify({
+            "user": _serialize_safe_user(updated),
+            "message": "User updated successfully"
+        }), 200
+
+    finally:
+        conn.close()
 
 
 @auth_bp.post("/login")
@@ -207,88 +355,18 @@ def reset_password():
 @require_role("ADMIN")
 def list_system_users():
     """
-    Admin-only endpoint to list registered platform users.
+    Admin-only endpoint to list registered platform users (optional ?role= filter).
     """
-    conn = get_db_connection()
-    try:
-        users = list_users(conn)
-        return jsonify({"users": users}), 200
-    finally:
-        conn.close()
+    return _handle_list_users()
 
 
 @auth_bp.post("/users")
 @require_role("ADMIN")
 def create_system_user():
     """
-    Admin-only endpoint to create a new user.
-    Standard roles: SALES_PERSON, WAREHOUSE_PERSON (ADMIN only if explicitly allowed).
+    Admin-only endpoint to create a new user (ADMIN, SALES_PERSON, or WAREHOUSE_PERSON).
     """
-    payload = request.get_json(silent=True) or {}
-    name = str(payload.get("name", "")).strip()
-    email = str(payload.get("email", "")).strip().lower()
-    role = str(payload.get("role", "")).upper().strip()
-    password = str(payload.get("password", "")).strip()
-
-    if not name or not email or not password:
-        return jsonify({
-            "error": "Name, email, and password are required"
-        }), 400
-
-    if "@" not in email or "." not in email:
-        return jsonify({
-            "error": "Please provide a valid email address"
-        }), 400
-
-    allowed_roles = {"SALES_PERSON", "WAREHOUSE_PERSON"}
-    if role not in allowed_roles:
-        return jsonify({
-            "error": f"Invalid role '{role}'. Standard user creation only allows SALES_PERSON or WAREHOUSE_PERSON. Administrators must be provisioned via create_admin.py."
-        }), 400
-
-    if len(password) < 6:
-        return jsonify({
-            "error": "Password must be at least 6 characters in length"
-        }), 400
-
-    conn = get_db_connection()
-    try:
-        existing = get_user_by_email(conn, email)
-        if existing:
-            return jsonify({
-                "error": f"A user with email '{email}' already exists"
-            }), 400
-
-        pwd_hash = hash_password(password)
-        created = create_user(
-            connection=conn,
-            name=name,
-            email=email,
-            password_hash=pwd_hash,
-            role=role,
-            is_active=True,
-        )
-
-        if not created:
-            return jsonify({
-                "error": "Failed to create user record"
-            }), 500
-
-        safe_user = {
-            "id": created["id"],
-            "name": created["name"],
-            "email": created["email"],
-            "role": created["role"],
-            "is_active": created["is_active"],
-            "created_at": created["created_at"],
-        }
-        return jsonify({
-            "user": safe_user,
-            "message": f"User {name} created successfully with role {role}"
-        }), 201
-
-    finally:
-        conn.close()
+    return _handle_create_user(allowed_roles=ALLOWED_USER_ROLES)
 
 
 @auth_bp.patch("/users/<user_id>")
@@ -297,65 +375,35 @@ def update_system_user(user_id):
     """
     Admin-only endpoint to update user details (name, role, is_active).
     """
-    payload = request.get_json(silent=True) or {}
-    name = payload.get("name")
-    role = payload.get("role")
-    is_active = payload.get("is_active")
+    return _handle_update_user(user_id)
 
-    if role is not None:
-        role = str(role).upper().strip()
-        if role not in {"ADMIN", "SALES_PERSON", "WAREHOUSE_PERSON"}:
-            return jsonify({
-                "error": f"Invalid role '{role}'."
-            }), 400
 
-    conn = get_db_connection()
-    try:
-        target_user = get_user_by_id(conn, user_id)
-        if not target_user:
-            return jsonify({"error": "User not found"}), 404
+@auth_bp.get("/admins")
+@require_role("ADMIN")
+def list_admin_users():
+    """
+    Admin-only endpoint to list all Admin accounts without password hashes.
+    """
+    return _handle_list_users(forced_role="ADMIN", wrap_key="admins")
 
-        # Protect against self-deactivation or deactivating the last active admin
-        if is_active is False:
-            if g.current_user and g.current_user.get("id") == user_id:
-                return jsonify({
-                    "error": "You cannot deactivate your own account"
-                }), 400
 
-            if target_user.get("role") == "ADMIN":
-                admin_count = count_admins(conn)
-                if admin_count <= 1:
-                    return jsonify({
-                        "error": "Cannot deactivate the only active administrator in the system"
-                    }), 400
+@auth_bp.post("/admins")
+@require_role("ADMIN")
+def create_admin_user():
+    """
+    Admin-only endpoint to create a new Admin account.
+    """
+    return _handle_create_user(allowed_roles={"ADMIN"}, default_role="ADMIN")
 
-        updated = update_user_profile(
-            connection=conn,
-            user_id=user_id,
-            name=str(name).strip() if name is not None else None,
-            role=role if role is not None else None,
-            is_active=is_active if is_active is not None else None,
-        )
 
-        if not updated:
-            return jsonify({
-                "error": "Failed to update user profile"
-            }), 500
-
-        safe_user = {
-            "id": updated["id"],
-            "name": updated["name"],
-            "email": updated["email"],
-            "role": updated["role"],
-            "is_active": updated["is_active"],
-        }
-        return jsonify({
-            "user": safe_user,
-            "message": "User updated successfully"
-        }), 200
-
-    finally:
-        conn.close()
+@auth_bp.patch("/admins/<user_id>")
+@require_role("ADMIN")
+def update_admin_user(user_id):
+    """
+    Admin-only endpoint to activate, deactivate, or update an Admin account.
+    Protects against self-deactivation and deactivating the last active Admin.
+    """
+    return _handle_update_user(user_id, require_admin_target=True)
 
 
 @auth_bp.post("/users/<user_id>/reset-password")

@@ -34,6 +34,7 @@ Verifies:
 """
 
 import concurrent.futures
+import os
 import time
 import unittest
 from unittest.mock import patch, MagicMock
@@ -171,6 +172,72 @@ class TestPhase7Step2SecurityHardening(unittest.TestCase):
             self.assertIn(state, cookie)
             self.assertIn('HttpOnly', cookie)
             self.assertIn('SameSite=Lax', cookie)
+
+    def test_03a_oauth_connect_url_encodes_params_and_logs_safe_diagnostics(self):
+        """GET /api/quickbooks/connect encodes redirect_uri/scope and logs masked diagnostics without secrets or state."""
+        from urllib.parse import parse_qs, urlparse
+
+        dev_client_id = 'AB' + ('X' * 44) + 'hKH5'
+        secret_val = 'SUPER_SECRET_VALUE_DO_NOT_LOG'
+        redirect_uri = 'https://aqua-foods-backend.onrender.com/api/quickbooks/callback'
+
+        with patch('app.api.quickbooks.get_client_credentials', return_value=(dev_client_id, secret_val)):
+            with patch.dict(
+                os.environ,
+                {
+                    'QBO_REDIRECT_URI': redirect_uri,
+                    'QBO_SCOPE': 'com.intuit.quickbooks.accounting',
+                    'QBO_ENVIRONMENT': 'sandbox',
+                },
+            ):
+                with self.assertLogs('aquafoods.api.quickbooks', level='INFO') as log_ctx:
+                    res = self.client.get(
+                        '/api/quickbooks/connect?format=json',
+                        headers={'X-Forwarded-Proto': 'https'},
+                    )
+
+        self.assertEqual(res.status_code, 200)
+        data = res.get_json()
+        auth_url = data['auth_url']
+        state = data['state']
+
+        parsed = urlparse(auth_url)
+        self.assertEqual(f'{parsed.scheme}://{parsed.netloc}{parsed.path}', 'https://appcenter.intuit.com/connect/oauth2')
+        # redirect_uri must be URL-encoded in raw query string
+        self.assertIn('redirect_uri=https%3A%2F%2Faqua-foods-backend.onrender.com%2Fapi%2Fquickbooks%2Fcallback', parsed.query)
+
+        qs = parse_qs(parsed.query, strict_parsing=True)
+        self.assertEqual(qs.get('client_id'), [dev_client_id])
+        self.assertEqual(qs.get('response_type'), ['code'])
+        self.assertEqual(qs.get('scope'), ['com.intuit.quickbooks.accounting'])
+        self.assertEqual(qs.get('redirect_uri'), [redirect_uri])
+        self.assertEqual(qs.get('state'), [state])
+
+        joined_logs = '\n'.join(log_ctx.output)
+        self.assertIn('valid=True', joined_logs)
+        self.assertIn('client_id_masked=ABXX...hKH5', joined_logs)
+        self.assertIn('client_id_length=50', joined_logs)
+        self.assertIn(f'redirect_uri={redirect_uri}', joined_logs)
+        self.assertIn('redirect_uri_matches_env=True', joined_logs)
+        self.assertIn('response_type_code=True', joined_logs)
+        self.assertIn('scope=com.intuit.quickbooks.accounting', joined_logs)
+        self.assertIn('state_valid=True', joined_logs)
+        # Never log full client_id, client_secret, or OAuth state
+        self.assertNotIn(dev_client_id, joined_logs)
+        self.assertNotIn(secret_val, joined_logs)
+        self.assertNotIn(state, joined_logs)
+
+    def test_03b_oauth_connect_rejects_quoted_client_id_and_missing_prod_redirect_uri(self):
+        """GET /api/quickbooks/connect rejects quoted client_id and missing QBO_REDIRECT_URI in HTTPS/production."""
+        with patch('app.api.quickbooks.get_client_credentials', return_value=('"AB' + ('X' * 47) + '"', 'SECRET')):
+            with patch.dict(os.environ, {'QBO_REDIRECT_URI': 'https://aqua-foods-backend.onrender.com/api/quickbooks/callback'}):
+                res = self.client.get('/api/quickbooks/connect')
+                self.assertEqual(res.status_code, 500)
+
+        with patch('app.api.quickbooks.get_client_credentials', return_value=('AB' + ('X' * 48), 'SECRET')):
+            with patch.dict(os.environ, {'QBO_REDIRECT_URI': '', 'APP_ENV': 'production'}):
+                res = self.client.get('/api/quickbooks/connect')
+                self.assertEqual(res.status_code, 500)
 
     def test_04_oauth_callback_rejects_missing_state(self):
         """GET /api/quickbooks/callback rejects requests without state parameter."""

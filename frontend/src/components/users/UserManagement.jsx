@@ -1,13 +1,21 @@
 import { useEffect, useState } from 'react'
+import { useAuth } from '../../context/AuthContext'
 import {
+  createAdminApi,
   createUserApi,
   fetchUsersApi,
   updateUserApi,
 } from '../../services/api'
+import {
+  canDeactivateUser,
+  countActiveAdmins,
+  filterUsers,
+} from '../../utils/userManagement'
 import AdminResetPasswordModal from './AdminResetPasswordModal'
 import UserModal from './UserModal'
 
 export default function UserManagement() {
+  const { user: currentUser } = useAuth()
   const [users, setUsers] = useState([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -16,6 +24,7 @@ export default function UserManagement() {
   const [searchQuery, setSearchQuery] = useState('')
 
   const [showAddModal, setShowAddModal] = useState(false)
+  const [addDefaultRole, setAddDefaultRole] = useState('SALES_PERSON')
   const [editingUser, setEditingUser] = useState(null)
   const [resettingUser, setResettingUser] = useState(null)
 
@@ -36,13 +45,26 @@ export default function UserManagement() {
     loadUsers()
   }, [])
 
+  const openAddModal = (defaultRole = 'SALES_PERSON') => {
+    setError('')
+    setAddDefaultRole(defaultRole)
+    setShowAddModal(true)
+  }
+
   const handleCreateUser = async (payload) => {
-    await createUserApi(payload)
-    setNotification(`User account created successfully for ${payload.name}`)
+    setError('')
+    if (payload.role === 'ADMIN') {
+      await createAdminApi(payload)
+      setNotification(`Administrator account created successfully for ${payload.name}`)
+    } else {
+      await createUserApi(payload)
+      setNotification(`User account created successfully for ${payload.name}`)
+    }
     await loadUsers()
   }
 
   const handleUpdateUser = async (payload) => {
+    setError('')
     await updateUserApi(payload.id, {
       name: payload.name,
       role: payload.role,
@@ -52,8 +74,18 @@ export default function UserManagement() {
     await loadUsers()
   }
 
+  const activeAdminCount = countActiveAdmins(users)
+
   const handleToggleStatus = async (user) => {
     const newStatus = !user.is_active
+    if (!newStatus) {
+      const guard = canDeactivateUser(user, currentUser?.id, activeAdminCount)
+      if (!guard.allowed) {
+        setError(guard.reason)
+        return
+      }
+    }
+
     const actionLabel = newStatus ? 'activate' : 'deactivate'
     if (
       !window.confirm(
@@ -63,10 +95,13 @@ export default function UserManagement() {
       return
     }
 
+    setError('')
     try {
       await updateUserApi(user.id, { is_active: newStatus })
       setNotification(
-        `User ${user.name} is now ${newStatus ? 'Active' : 'Inactive'}`
+        `${user.role === 'ADMIN' ? 'Administrator' : 'User'} ${user.name} is now ${
+          newStatus ? 'Active' : 'Inactive'
+        }`
       )
       await loadUsers()
     } catch (err) {
@@ -74,19 +109,7 @@ export default function UserManagement() {
     }
   }
 
-  const filteredUsers = users.filter((u) => {
-    const matchesRole =
-      filterRole === 'ALL'
-        ? true
-        : filterRole === 'INACTIVE'
-        ? !u.is_active
-        : u.role === filterRole
-    const matchesSearch =
-      !searchQuery ||
-      u.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      u.email.toLowerCase().includes(searchQuery.toLowerCase())
-    return matchesRole && matchesSearch
-  })
+  const filteredUsers = filterUsers(users, filterRole, searchQuery)
 
   const adminCount = users.filter((u) => u.role === 'ADMIN').length
   const salesCount = users.filter((u) => u.role === 'SALES_PERSON').length
@@ -114,8 +137,8 @@ export default function UserManagement() {
         </article>
         <article className="kpi-card">
           <span className="kpi-label">Administrators</span>
-          <strong>{adminCount}</strong>
-          <small>ADMIN accounts</small>
+          <strong>{activeAdminCount}</strong>
+          <small>active ({adminCount} total ADMIN accounts)</small>
         </article>
       </section>
 
@@ -263,9 +286,24 @@ export default function UserManagement() {
             />
             <button
               type="button"
+              className="quiet-button"
+              style={{
+                padding: '8px 14px',
+                fontSize: '0.82rem',
+                whiteSpace: 'nowrap',
+                borderColor: '#7c3aed',
+                color: '#6d28d9',
+                fontWeight: 600,
+              }}
+              onClick={() => openAddModal('ADMIN')}
+            >
+              + Add Admin
+            </button>
+            <button
+              type="button"
               className="primary-action"
               style={{ padding: '8px 14px', fontSize: '0.82rem', whiteSpace: 'nowrap' }}
-              onClick={() => setShowAddModal(true)}
+              onClick={() => openAddModal('SALES_PERSON')}
             >
               + Add User
             </button>
@@ -296,6 +334,10 @@ export default function UserManagement() {
               <tbody>
                 {filteredUsers.map((u) => {
                   const roleClass = u.role.toLowerCase()
+                  const isCurrentUser = currentUser?.id === u.id
+                  const toggleGuard = u.is_active
+                    ? canDeactivateUser(u, currentUser?.id, activeAdminCount)
+                    : { allowed: true, reason: '' }
                   const createdDate = u.created_at
                     ? new Date(u.created_at).toLocaleDateString(undefined, {
                         year: 'numeric',
@@ -315,7 +357,23 @@ export default function UserManagement() {
                             {u.name ? u.name[0].toUpperCase() : 'U'}
                           </div>
                           <div>
-                            <strong>{u.name}</strong>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                              <strong>{u.name}</strong>
+                              {isCurrentUser && (
+                                <span
+                                  style={{
+                                    fontSize: '0.68rem',
+                                    fontWeight: 700,
+                                    padding: '1px 6px',
+                                    borderRadius: '4px',
+                                    background: '#ede9fe',
+                                    color: '#5b21b6',
+                                  }}
+                                >
+                                  You
+                                </span>
+                              )}
+                            </div>
                             <span>{u.email}</span>
                           </div>
                         </div>
@@ -403,14 +461,23 @@ export default function UserManagement() {
                           <button
                             type="button"
                             className="quiet-button"
+                            disabled={!toggleGuard.allowed}
                             style={{
                               padding: '5px 10px',
                               fontSize: '0.75rem',
                               color: u.is_active ? '#b91c1c' : '#047857',
                               borderColor: u.is_active ? '#fca5a5' : '#a7f3d0',
+                              opacity: !toggleGuard.allowed ? 0.5 : 1,
+                              cursor: !toggleGuard.allowed ? 'not-allowed' : 'pointer',
                             }}
                             onClick={() => handleToggleStatus(u)}
-                            title={u.is_active ? 'Deactivate Account' : 'Activate Account'}
+                            title={
+                              !toggleGuard.allowed
+                                ? toggleGuard.reason
+                                : u.is_active
+                                ? 'Deactivate Account'
+                                : 'Activate Account'
+                            }
                           >
                             {u.is_active ? 'Deactivate' : 'Activate'}
                           </button>
@@ -438,6 +505,9 @@ export default function UserManagement() {
       {/* Add User Modal */}
       {showAddModal && (
         <UserModal
+          defaultRole={addDefaultRole}
+          currentUserId={currentUser?.id}
+          activeAdminCount={activeAdminCount}
           onClose={() => setShowAddModal(false)}
           onSave={handleCreateUser}
         />
@@ -447,6 +517,8 @@ export default function UserManagement() {
       {editingUser && (
         <UserModal
           user={editingUser}
+          currentUserId={currentUser?.id}
+          activeAdminCount={activeAdminCount}
           onClose={() => setEditingUser(null)}
           onSave={handleUpdateUser}
         />

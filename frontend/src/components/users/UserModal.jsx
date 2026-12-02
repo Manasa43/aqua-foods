@@ -1,37 +1,48 @@
 /* eslint-disable react/prop-types */
 import { useState } from 'react'
+import {
+  canChangeUserRole,
+  canDeactivateUser,
+  validateUserForm,
+} from '../../utils/userManagement'
 import Modal from '../common/Modal'
 
-export default function UserModal({ user, onClose, onSave }) {
+export default function UserModal({
+  user,
+  defaultRole = 'SALES_PERSON',
+  currentUserId = null,
+  activeAdminCount = 0,
+  onClose,
+  onSave,
+}) {
   const isEditing = Boolean(user)
 
   const [name, setName] = useState(user?.name || '')
   const [email, setEmail] = useState(user?.email || '')
-  const [role, setRole] = useState(user?.role || 'SALES_PERSON')
+  const [role, setRole] = useState(user?.role || defaultRole)
   const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
   const [isActive, setIsActive] = useState(user ? user.is_active : true)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
 
+  const roleGuard = canChangeUserRole(user, currentUserId, activeAdminCount)
+  const deactivateGuard = canDeactivateUser(user, currentUserId, activeAdminCount)
+
   const handleSubmit = async (e) => {
     e.preventDefault()
     setError('')
 
-    if (!name.trim()) {
-      setError('Name is required')
+    const validationError = validateUserForm({
+      name,
+      email,
+      password,
+      role,
+      isEditing,
+    })
+    if (validationError) {
+      setError(validationError)
       return
-    }
-
-    if (!isEditing) {
-      if (!email.trim() || !/\S+@\S+\.\S+/.test(email.trim())) {
-        setError('A valid work email is required')
-        return
-      }
-      if (!password || password.length < 6) {
-        setError('Password must be at least 6 characters in length')
-        return
-      }
     }
 
     setSubmitting(true)
@@ -61,7 +72,13 @@ export default function UserModal({ user, onClose, onSave }) {
 
   return (
     <Modal
-      title={isEditing ? `Edit User: ${user.name}` : 'Add Platform User'}
+      title={
+        isEditing
+          ? `Edit User: ${user.name}`
+          : defaultRole === 'ADMIN'
+          ? 'Add Administrator Account'
+          : 'Add Platform User'
+      }
       onClose={onClose}
     >
       <form onSubmit={handleSubmit} className="form-grid">
@@ -117,18 +134,18 @@ export default function UserModal({ user, onClose, onSave }) {
               padding: '11px 12px',
               border: '1px solid #cfd9d7',
               borderRadius: '7px',
-              background: '#ffffff',
+              background: isEditing && !roleGuard.allowed ? '#f5f5f5' : '#ffffff',
             }}
-            disabled={isEditing && user.role === 'ADMIN'}
+            disabled={isEditing && !roleGuard.allowed}
           >
             <option value="SALES_PERSON">Sales Person (Orders & Customers)</option>
             <option value="WAREHOUSE_PERSON">Warehouse Person (Pick/Pack & Shipments)</option>
-            {isEditing && user.role === 'ADMIN' && (
-              <option value="ADMIN">Administrator (System-level)</option>
-            )}
+            <option value="ADMIN">Administrator (Full System & User Management)</option>
           </select>
           <small style={{ display: 'block', marginTop: '5px', color: 'var(--muted)' }}>
-            Note: Administrators cannot approve orders as Sales or Warehouse users. Roles determine API authorization.
+            {isEditing && !roleGuard.allowed
+              ? roleGuard.reason
+              : 'Administrators can manage users, approvals, inventory, QuickBooks sync, and pricing.'}
           </small>
         </div>
 
@@ -157,15 +174,29 @@ export default function UserModal({ user, onClose, onSave }) {
           </div>
         ) : (
           <div className="full-width" style={{ marginTop: '10px' }}>
-            <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}>
+            <label
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '8px',
+                cursor: isActive && !deactivateGuard.allowed ? 'not-allowed' : 'pointer',
+                opacity: isActive && !deactivateGuard.allowed ? 0.75 : 1,
+              }}
+            >
               <input
                 type="checkbox"
                 checked={isActive}
+                disabled={isActive && !deactivateGuard.allowed}
                 onChange={(e) => setIsActive(e.target.checked)}
                 style={{ width: 'auto', margin: 0 }}
               />
               <span>Account is Active and allowed to sign in</span>
             </label>
+            {isActive && !deactivateGuard.allowed && (
+              <small style={{ display: 'block', marginTop: '4px', color: '#991b1b' }}>
+                {deactivateGuard.reason}
+              </small>
+            )}
           </div>
         )}
 
@@ -174,7 +205,13 @@ export default function UserModal({ user, onClose, onSave }) {
             Cancel
           </button>
           <button type="submit" className="primary-action" disabled={submitting}>
-            {submitting ? 'Saving...' : isEditing ? 'Update User' : 'Create User'}
+            {submitting
+              ? 'Saving...'
+              : isEditing
+              ? 'Update User'
+              : role === 'ADMIN'
+              ? 'Create Admin'
+              : 'Create User'}
           </button>
         </div>
       </form>
