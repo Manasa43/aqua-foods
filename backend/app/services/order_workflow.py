@@ -913,6 +913,7 @@ def delete_order_transaction(
                 "in-transit",
                 "in transit",
                 "out-for-delivery",
+                "out for delivery",
                 "completed",
             }:
                 raise WorkflowError(
@@ -962,6 +963,8 @@ def delete_order_transaction(
                         for m in movements
                         if m.get("movement_type")
                         in {
+                            "SHIPMENT_DISPATCH_DEDUCTION",
+                            "SHIPMENT_PARTIAL_DISPATCH_DEDUCTION",
                             "SHIPMENT_DELIVERY_DEDUCTION",
                             "SHIPMENT_PARTIAL_DELIVERY_DEDUCTION",
                             "SHIPMENT_SHORT_CLOSE_RELEASE",
@@ -1032,9 +1035,10 @@ def delete_order_transaction(
                                     ),
                                 )
 
-            # 2) Legacy safeguard: revert direct on-hand deductions for historical orders (if any)
+            # 2) Legacy safeguard: revert direct on-hand deductions only if not already restored or reconciled
             already_restored = any(
-                m.get("movement_type") == "ORDER_CANCELLATION_RESTORE"
+                m.get("movement_type")
+                in {"ORDER_CANCELLATION_RESTORE", "ORDER_APPROVAL_RECONCILE_RESTORE"}
                 for m in movements
             )
             approval_movements = (

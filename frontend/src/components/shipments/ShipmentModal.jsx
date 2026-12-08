@@ -67,9 +67,21 @@ export default function ShipmentModal({
           event_title: eventTitle.trim() || undefined,
           event_location: eventLocation.trim() || undefined,
         }
-        if (status === 'Delivered' || (keepRemainingOpen && deliveredQuantity !== '')) {
+        const isDispatchFlow =
+          (status === 'In Transit' || currentStage === 'In Transit') &&
+          status !== 'Delivered'
+        if (
+          remainingOrderQty > 0 &&
+          (status === 'In Transit' ||
+            status === 'Delivered' ||
+            (keepRemainingOpen && deliveredQuantity !== ''))
+        ) {
           if (deliveredQuantity !== '') {
-            deliveryPayload.delivered_quantity = Number(deliveredQuantity)
+            if (isDispatchFlow) {
+              deliveryPayload.dispatched_quantity = Number(deliveredQuantity)
+            } else {
+              deliveryPayload.delivered_quantity = Number(deliveredQuantity)
+            }
           }
           if (keepRemainingOpen) {
             deliveryPayload.partial = true
@@ -227,39 +239,51 @@ export default function ShipmentModal({
           </small>
         </div>
 
-        {isEditing && (status === 'Delivered' || currentStage === 'In Transit' || currentStage === 'Out for Delivery') && (
-          <div className="full-width" style={{ padding: '12px', background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '8px', marginTop: '6px' }}>
-            <label htmlFor="deliveredQuantity">
-              Delivered Quantity ({shipment?.unit || 'kg'})
-            </label>
-            <input
-              id="deliveredQuantity"
-              type="number"
-              min="0.01"
-              max={remainingOrderQty > 0 ? remainingOrderQty : undefined}
-              step="0.01"
-              value={deliveredQuantity}
-              disabled={isLockedDelivered}
-              onChange={(e) => setDeliveredQuantity(e.target.value)}
-            />
-            <small style={{ display: 'block', marginTop: '4px', color: 'var(--muted)' }}>
-              Remaining unfulfilled: {remainingOrderQty} {shipment?.unit || 'kg'} (of {totalOrderQty} {shipment?.unit || 'kg'} ordered).
-            </small>
-            {remainingOrderQty > 0 && Number(deliveredQuantity || 0) > 0 && Number(deliveredQuantity || 0) < remainingOrderQty && (
-              <label style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '8px', cursor: 'pointer' }}>
+        {isEditing &&
+          remainingOrderQty > 0 &&
+          (status === 'In Transit' ||
+            status === 'Delivered' ||
+            currentStage === 'In Transit' ||
+            currentStage === 'Out for Delivery') && (() => {
+            const isDispatchFlow =
+              (status === 'In Transit' || currentStage === 'In Transit') &&
+              status !== 'Delivered'
+            return (
+              <div className="full-width" style={{ padding: '12px', background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '8px', marginTop: '6px' }}>
+                <label htmlFor="deliveredQuantity">
+                  {isDispatchFlow ? 'Dispatch Quantity' : 'Delivered Quantity'} ({shipment?.unit || 'kg'})
+                </label>
                 <input
-                  type="checkbox"
-                  checked={keepRemainingOpen}
-                  onChange={(e) => setKeepRemainingOpen(e.target.checked)}
-                  style={{ width: 'auto', margin: 0 }}
+                  id="deliveredQuantity"
+                  type="number"
+                  min="0.01"
+                  max={remainingOrderQty > 0 ? remainingOrderQty : undefined}
+                  step="0.01"
+                  value={deliveredQuantity}
+                  disabled={isLockedDelivered}
+                  onChange={(e) => setDeliveredQuantity(e.target.value)}
                 />
-                <span style={{ fontSize: '0.82rem' }}>
-                  Partial delivery (deduct delivered quantity now and keep remaining quantity reserved)
-                </span>
-              </label>
-            )}
-          </div>
-        )}
+                <small style={{ display: 'block', marginTop: '4px', color: 'var(--muted)' }}>
+                  Remaining unfulfilled: {remainingOrderQty} {shipment?.unit || 'kg'} (of {totalOrderQty} {shipment?.unit || 'kg'} ordered).
+                </small>
+                {remainingOrderQty > 0 && Number(deliveredQuantity || 0) > 0 && Number(deliveredQuantity || 0) < remainingOrderQty && (
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '8px', cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={keepRemainingOpen}
+                      onChange={(e) => setKeepRemainingOpen(e.target.checked)}
+                      style={{ width: 'auto', margin: 0 }}
+                    />
+                    <span style={{ fontSize: '0.82rem' }}>
+                      {isDispatchFlow
+                        ? 'Partial dispatch (deduct dispatched quantity now and keep remaining quantity reserved)'
+                        : 'Partial delivery (deduct delivered quantity now and keep remaining quantity reserved)'}
+                    </span>
+                  </label>
+                )}
+              </div>
+            )
+          })()}
 
         {isEditing && (
           <>

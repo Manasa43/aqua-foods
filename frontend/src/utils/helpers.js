@@ -66,6 +66,15 @@ export function formatMovementType(movementType) {
   if (normalized === 'ORDER_CANCELLATION_RELEASE') {
     return 'Order Cancellation Release'
   }
+  if (normalized === 'ORDER_APPROVAL_RECONCILE_RESTORE') {
+    return 'Approval Stock Reconciliation'
+  }
+  if (normalized === 'SHIPMENT_DISPATCH_DEDUCTION') {
+    return 'Shipment Dispatch Deduction'
+  }
+  if (normalized === 'SHIPMENT_PARTIAL_DISPATCH_DEDUCTION') {
+    return 'Partial Dispatch Deduction'
+  }
   if (normalized === 'SHIPMENT_DELIVERY_DEDUCTION') {
     return 'Shipment Delivery Deduction'
   }

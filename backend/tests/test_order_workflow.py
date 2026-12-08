@@ -55,6 +55,8 @@ class OrderWorkflowTests(unittest.TestCase):
                     role=role,
                     is_active=True,
                 )
+                if u is None:
+                    raise RuntimeError(f"Failed to create test user {email}")
                 cls.user_ids[role] = u['id']
         finally:
             conn.close()
@@ -91,6 +93,9 @@ class OrderWorkflowTests(unittest.TestCase):
                                         WHEN movement_type IN (
                                             'ORDER_APPROVAL_DEDUCTION',
                                             'ORDER_CANCELLATION_RESTORE',
+                                            'ORDER_APPROVAL_RECONCILE_RESTORE',
+                                            'SHIPMENT_DISPATCH_DEDUCTION',
+                                            'SHIPMENT_PARTIAL_DISPATCH_DEDUCTION',
                                             'SHIPMENT_DELIVERY_DEDUCTION',
                                             'SHIPMENT_PARTIAL_DELIVERY_DEDUCTION'
                                         ) THEN quantity_delta
@@ -103,6 +108,8 @@ class OrderWorkflowTests(unittest.TestCase):
                                             'ORDER_APPROVAL_RESERVATION',
                                             'ORDER_CANCELLATION_RELEASE',
                                             'SHIPMENT_SHORT_CLOSE_RELEASE',
+                                            'SHIPMENT_DISPATCH_DEDUCTION',
+                                            'SHIPMENT_PARTIAL_DISPATCH_DEDUCTION',
                                             'SHIPMENT_DELIVERY_DEDUCTION',
                                             'SHIPMENT_PARTIAL_DELIVERY_DEDUCTION'
                                         ) THEN quantity_delta
@@ -177,7 +184,8 @@ class OrderWorkflowTests(unittest.TestCase):
         res_master = self.client.get('/api/master-data', headers=self.admin_headers)
         master_orders = res_master.get_json()['orders']
         persisted = next((o for o in master_orders if o['id'] == order_id), None)
-        self.assertIsNotNone(persisted)
+        if persisted is None:
+            self.fail(f"Expected order {order_id} in master data")
         self.assertEqual(persisted['status'], 'Pending')
         self.assertEqual(persisted['created_by'], self.user_ids['SALES_PERSON'])
 
@@ -243,6 +251,8 @@ class OrderWorkflowTests(unittest.TestCase):
         refresh_runtime_data()
         all_shipments = self.client.get('/api/shipments', headers=self.wh_headers).get_json()
         persisted_shipment = next((s for s in all_shipments if s['id'] == shipment_id), None)
+        if persisted_shipment is None:
+            self.fail(f"Expected shipment {shipment_id} in /api/shipments")
         self.assertEqual(persisted_shipment['status'], 'In Transit')
 
     def test_rejection_notification_and_resubmission_workflow(self):
@@ -290,7 +300,8 @@ class OrderWorkflowTests(unittest.TestCase):
         self.assertEqual(res_notif.status_code, 200)
         notifs = res_notif.get_json()
         my_notif = next((n for n in notifs if n.get('order_id') == order_id), None)
-        self.assertIsNotNone(my_notif)
+        if my_notif is None:
+            self.fail(f"Expected rejection notification for order {order_id}")
         self.assertEqual(my_notif['message'], rejection_reason)
         self.assertFalse(my_notif['is_read'])
 

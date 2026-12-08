@@ -112,24 +112,31 @@ def _format_shipment_row(
         "product": product,
         "product_id": product_id,
         "quantity": float(qty) if qty is not None else None,
+        "dispatched_quantity": float(row.get("delivered_quantity") or 0.0),
         "delivered_quantity": float(row.get("delivered_quantity") or 0.0),
         "unit": unit,
     }
 
 
 def _parse_optional_delivered_quantity(payload: Dict[str, Any]) -> Optional[Decimal]:
-    """Parse optional delivered_quantity from request payload as positive 2dp Decimal."""
-    if "delivered_quantity" not in payload or payload.get("delivered_quantity") is None:
+    """Parse optional dispatched_quantity or delivered_quantity as positive 2dp Decimal."""
+    raw_val = None
+    if payload.get("dispatched_quantity") is not None:
+        raw_val = payload.get("dispatched_quantity")
+    elif payload.get("delivered_quantity") is not None:
+        raw_val = payload.get("delivered_quantity")
+
+    if raw_val is None:
         return None
-    raw = str(payload.get("delivered_quantity")).strip()
+    raw = str(raw_val).strip()
     if not raw:
         return None
     try:
         dec = Decimal(raw).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     except (InvalidOperation, ValueError) as exc:
-        raise WorkflowError("Invalid delivered_quantity value.", 400) from exc
+        raise WorkflowError("Invalid dispatch/delivery quantity value.", 400) from exc
     if dec <= Decimal("0.00"):
-        raise WorkflowError("Delivered quantity must be greater than zero.", 400)
+        raise WorkflowError("Dispatched/delivered quantity must be greater than zero.", 400)
     return dec
 
 
@@ -140,11 +147,12 @@ def _fulfill_inventory_on_delivery(
     finalize_delivery: bool,
     actor_id: str,
     now: datetime,
+    fulfill_mode: str = "dispatch",
 ) -> Tuple[Decimal, Decimal]:
     """
-    Atomically deduct actually delivered quantity from On Hand stock (inventory.quantity)
+    Atomically deduct dispatched/delivered quantity from On Hand stock (inventory.quantity)
     and release the corresponding reservation from inventory.reserved inside the active
-    shipment transaction. Returns (new_delivered_total, fulfilled_in_this_step).
+    shipment transaction. Returns (new_fulfilled_total, fulfilled_in_this_step).
     """
     order_id = shipment.get("order_id")
     if not order_id:
@@ -186,8 +194,13 @@ def _fulfill_inventory_on_delivery(
         (order_id,),
     ).fetchall()
 
-    # Legacy compatibility: if order was already direct-deducted at approval time, do not deduct again
-    if any(m.get("movement_type") == "ORDER_APPROVAL_DEDUCTION" for m in movements):
+    # Legacy compatibility: if order was already direct-deducted at approval time
+    # and NOT subsequently reconciled into a reservation, do not deduct again
+    has_unreconciled_approval_deduction = (
+        any(m.get("movement_type") == "ORDER_APPROVAL_DEDUCTION" for m in movements)
+        and not any(m.get("movement_type") == "ORDER_APPROVAL_RECONCILE_RESTORE" for m in movements)
+    )
+    if has_unreconciled_approval_deduction:
         return new_delivered_total, Decimal("0.00")
 
     warehouse_id = order.get("warehouse_id") or shipment.get("warehouse_id")
@@ -199,7 +212,8 @@ def _fulfill_inventory_on_delivery(
             400,
         )
 
-    idem_key = f"SHIPMENT_DELIVERY:{shipment['id']}:{prev_delivered:.2f}:{new_delivered_total:.2f}"
+    idem_prefix = "SHIPMENT_DISPATCH" if fulfill_mode == "dispatch" else "SHIPMENT_DELIVERY"
+    idem_key = f"{idem_prefix}:{shipment['id']}:{prev_delivered:.2f}:{new_delivered_total:.2f}"
     if any(m.get("idempotency_key") == idem_key for m in movements):
         raise WorkflowError(
             f"Duplicate stock deduction prevented for shipment {shipment['id']}.",
@@ -256,11 +270,20 @@ def _fulfill_inventory_on_delivery(
     )
 
     is_partial_step = new_delivered_total < order_qty
-    movement_type = (
-        "SHIPMENT_PARTIAL_DELIVERY_DEDUCTION"
-        if is_partial_step
-        else "SHIPMENT_DELIVERY_DEDUCTION"
-    )
+    if fulfill_mode == "dispatch":
+        movement_type = (
+            "SHIPMENT_PARTIAL_DISPATCH_DEDUCTION"
+            if is_partial_step
+            else "SHIPMENT_DISPATCH_DEDUCTION"
+        )
+        action_verb = "dispatch"
+    else:
+        movement_type = (
+            "SHIPMENT_PARTIAL_DELIVERY_DEDUCTION"
+            if is_partial_step
+            else "SHIPMENT_DELIVERY_DEDUCTION"
+        )
+        action_verb = "delivery"
     mov_id = f"MOV-{uuid4().hex[:12].upper()}"
     connection.execute(
         """
@@ -284,7 +307,7 @@ def _fulfill_inventory_on_delivery(
             idem_key,
             actor_id,
             (
-                f"Deducted {float(fulfill_qty):.2f} {unit} on {'partial ' if is_partial_step else ''}delivery "
+                f"Deducted {float(fulfill_qty):.2f} {unit} on {'partial ' if is_partial_step else ''}{action_verb} "
                 f"of shipment {shipment['id']} (on_hand {float(qty_before):.2f} -> {float(qty_after):.2f}, "
                 f"reserved {float(reserved_before):.2f} -> {float(reserved_after):.2f})"
             ),
@@ -566,24 +589,29 @@ def update_shipment_transaction(
         req_delivered_qty = _parse_optional_delivered_quantity(payload)
         is_partial_request = bool(payload.get("partial", False))
         is_finalize_request = bool(payload.get("finalize", False))
+        is_dispatch_action = bool(payload.get("_dispatch_action", False))
         delivered_total = max(
             Decimal("0.00"), _to_decimal(shipment.get("delivered_quantity"))
         )
         fulfilled_now = Decimal("0.00")
 
+        entering_dispatch = target_status == "In Transit" and canonical_current != "In Transit"
         should_fulfill = (
-            target_status == "Delivered"
+            entering_dispatch
+            or target_status == "Delivered"
             or req_delivered_qty is not None
             or is_finalize_request
+            or is_dispatch_action
         )
         if should_fulfill:
             if (
                 req_delivered_qty is not None
+                and not entering_dispatch
                 and canonical_current not in {"In Transit", "Out for Delivery"}
                 and target_status != "Delivered"
             ):
                 raise WorkflowError(
-                    f"Cannot confirm delivery while shipment is in '{canonical_current}' stage.",
+                    f"Cannot dispatch or deliver stock while shipment is in '{canonical_current}' stage.",
                     400,
                 )
 
@@ -593,6 +621,9 @@ def update_shipment_transaction(
                 (order_qty - delivered_total).quantize(
                     Decimal("0.01"), rounding=ROUND_HALF_UP
                 ),
+            )
+            is_dispatch_mode = is_dispatch_action or (
+                entering_dispatch or (target_status == "In Transit" and canonical_current == "In Transit")
             )
             will_be_partial = (
                 req_delivered_qty is not None
@@ -612,9 +643,25 @@ def update_shipment_transaction(
                 finalize_delivery=finalize_delivery,
                 actor_id=actor_id,
                 now=now,
+                fulfill_mode="dispatch" if is_dispatch_mode else "delivery",
             )
 
-            if will_be_partial:
+            if is_dispatch_mode and target_status != "Delivered":
+                if entering_dispatch or canonical_current == "Packed":
+                    target_status = "In Transit"
+                else:
+                    target_status = canonical_current
+                status_changed = target_status != raw_current_status
+                if not event_title and fulfilled_now > Decimal("0.00"):
+                    unit = shipment.get("unit") or "kg"
+                    if delivered_total < order_qty:
+                        event_title = (
+                            f"Partial dispatch confirmed ({float(fulfilled_now):.2f} {unit}; "
+                            f"{float(delivered_total):.2f} / {float(order_qty):.2f} {unit} dispatched)"
+                        )
+                    else:
+                        event_title = f"Dispatched from warehouse ({float(fulfilled_now):.2f} {unit})"
+            elif will_be_partial:
                 if canonical_current == "In Transit":
                     target_status = "Out for Delivery"
                 else:
@@ -681,6 +728,63 @@ def update_shipment_transaction(
         raise
 
     return _format_shipment_row(updated, order_row=shipment)
+
+
+def confirm_shipment_dispatch_transaction(
+    connection,
+    shipment_id: str,
+    payload: Dict[str, Any],
+    actor_user: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """
+    Confirm full or partial warehouse dispatch for a shipment.
+    - From 'Packed': moves shipment to 'In Transit' and deducts dispatched qty from On Hand
+      while releasing the matching Reserved qty.
+    - From 'In Transit' / 'Out for Delivery': dispatches additional remaining quantity
+      (for partial dispatch batches) and rejects duplicate dispatch once full qty is fulfilled.
+    """
+    row = connection.execute(
+        """
+        SELECT s.id, s.status, s.delivered_quantity, o.quantity AS order_quantity
+        FROM shipments s
+        LEFT JOIN orders o ON s.order_id = o.id
+        WHERE s.id = %s
+        """,
+        (shipment_id,),
+    ).fetchone()
+    if row is None:
+        raise WorkflowError("Shipment not found", 404)
+
+    canonical = normalize_stage(row.get("status"))
+    if canonical == "Delivered":
+        raise WorkflowError("Delivered shipments are finalized and cannot be dispatched again", 400)
+    if canonical not in {"Packed", "In Transit", "Out for Delivery"}:
+        raise WorkflowError(
+            f"Shipment must be 'Packed' before dispatching (current stage: '{canonical}').",
+            400,
+        )
+
+    order_qty = _to_decimal(row.get("order_quantity"))
+    already_fulfilled = max(Decimal("0.00"), _to_decimal(row.get("delivered_quantity")))
+    if order_qty > Decimal("0.00") and already_fulfilled >= order_qty:
+        raise WorkflowError(
+            f"Duplicate dispatch prevented: shipment {shipment_id} has already dispatched its full quantity.",
+            400,
+        )
+
+    dispatch_payload = dict(payload or {})
+    dispatch_payload["_dispatch_action"] = True
+    if canonical == "Packed":
+        dispatch_payload["status"] = "In Transit"
+    else:
+        dispatch_payload["status"] = canonical
+
+    return update_shipment_transaction(
+        connection,
+        shipment_id,
+        dispatch_payload,
+        actor_user=actor_user,
+    )
 
 
 def confirm_shipment_delivery_transaction(

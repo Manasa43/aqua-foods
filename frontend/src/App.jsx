@@ -308,8 +308,11 @@ function OperationsConsole() {
     loadData()
   }, [])
 
-  // Auto-refresh for live tracking on shipments module
+  // Refresh live data when switching into operational stock/order/shipment tabs
   useEffect(() => {
+    if (activeModule === 'inventory' || activeModule === 'orders' || activeModule === 'shipments') {
+      loadData()
+    }
     if (activeModule !== 'shipments') return undefined
     const timer = setInterval(loadData, 30000)
     return () => clearInterval(timer)

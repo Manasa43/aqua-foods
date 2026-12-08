@@ -368,6 +368,13 @@ export async function advanceShipmentApi(shipmentId, payload = {}) {
   })
 }
 
+export async function dispatchShipmentApi(shipmentId, payload = {}) {
+  return apiRequest(`/api/shipments/${shipmentId}/dispatch`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
 export async function deliverShipmentApi(shipmentId, payload = {}) {
   return apiRequest(`/api/shipments/${shipmentId}/deliver`, {
     method: 'POST',

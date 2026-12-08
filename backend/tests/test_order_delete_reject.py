@@ -95,6 +95,9 @@ class OrderDeleteRejectTests(unittest.TestCase):
                                         WHEN movement_type IN (
                                             'ORDER_APPROVAL_DEDUCTION',
                                             'ORDER_CANCELLATION_RESTORE',
+                                            'ORDER_APPROVAL_RECONCILE_RESTORE',
+                                            'SHIPMENT_DISPATCH_DEDUCTION',
+                                            'SHIPMENT_PARTIAL_DISPATCH_DEDUCTION',
                                             'SHIPMENT_DELIVERY_DEDUCTION',
                                             'SHIPMENT_PARTIAL_DELIVERY_DEDUCTION'
                                         ) THEN quantity_delta
@@ -107,6 +110,8 @@ class OrderDeleteRejectTests(unittest.TestCase):
                                             'ORDER_APPROVAL_RESERVATION',
                                             'ORDER_CANCELLATION_RELEASE',
                                             'SHIPMENT_SHORT_CLOSE_RELEASE',
+                                            'SHIPMENT_DISPATCH_DEDUCTION',
+                                            'SHIPMENT_PARTIAL_DISPATCH_DEDUCTION',
                                             'SHIPMENT_DELIVERY_DEDUCTION',
                                             'SHIPMENT_PARTIAL_DELIVERY_DEDUCTION'
                                         ) THEN quantity_delta

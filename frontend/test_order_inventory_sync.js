@@ -8,6 +8,7 @@ import { describe, it } from 'node:test'
 import {
   buildApiUrl,
   deliverShipmentApi,
+  dispatchShipmentApi,
   fetchInventoryMovementsApi,
   fetchOrderDetailsApi,
   reviewOrderApi,
@@ -16,6 +17,7 @@ import {
   formatMovementType,
   formatOrderStatusLabel,
   getAvailableStock,
+  isLowStock,
   isReservationMovement,
 } from './src/utils/helpers.js'
 
@@ -28,13 +30,15 @@ describe('Frontend Stock & Order Status Helpers', () => {
     const stockAfterApproval = { ...stockBefore, quantity: 500, reserved: 100 }
     assert.equal(getAvailableStock(stockAfterApproval), 400)
 
-    // After Warehouse delivers partial 60 kg: On Hand becomes 440, Reserved becomes 40, Available stays 400
-    const stockAfterPartialDelivery = { ...stockBefore, quantity: 440, reserved: 40 }
+    // After Warehouse dispatches partial 60 kg: On Hand becomes 440, Reserved becomes 40, Available stays 400
+    const stockAfterPartialDelivery = { ...stockBefore, quantity: 440, reserved: 40, reorder_level: 100 }
     assert.equal(getAvailableStock(stockAfterPartialDelivery), 400)
+    assert.equal(isLowStock(stockAfterPartialDelivery), false)
 
-    // After Warehouse delivers remaining 40 kg: On Hand becomes 400, Reserved becomes 0, Available stays 400
-    const stockAfterFullDelivery = { ...stockBefore, quantity: 400, reserved: 0 }
+    // After Warehouse dispatches remaining 40 kg: On Hand becomes 400, Reserved becomes 0, Available stays 400
+    const stockAfterFullDelivery = { ...stockBefore, quantity: 400, reserved: 0, reorder_level: 450 }
     assert.equal(getAvailableStock(stockAfterFullDelivery), 400)
+    assert.equal(isLowStock(stockAfterFullDelivery), true)
   })
 
   it('formats Pending orders as Pending Approval and distinguishes reservation vs deduction movements', () => {
@@ -44,6 +48,12 @@ describe('Frontend Stock & Order Status Helpers', () => {
 
     assert.equal(formatMovementType('ORDER_APPROVAL_RESERVATION'), 'Order Approval Reservation')
     assert.equal(formatMovementType('ORDER_CANCELLATION_RELEASE'), 'Order Cancellation Release')
+    assert.equal(formatMovementType('ORDER_APPROVAL_RECONCILE_RESTORE'), 'Approval Stock Reconciliation')
+    assert.equal(formatMovementType('SHIPMENT_DISPATCH_DEDUCTION'), 'Shipment Dispatch Deduction')
+    assert.equal(
+      formatMovementType('SHIPMENT_PARTIAL_DISPATCH_DEDUCTION'),
+      'Partial Dispatch Deduction'
+    )
     assert.equal(formatMovementType('SHIPMENT_DELIVERY_DEDUCTION'), 'Shipment Delivery Deduction')
     assert.equal(
       formatMovementType('SHIPMENT_PARTIAL_DELIVERY_DEDUCTION'),
@@ -52,6 +62,7 @@ describe('Frontend Stock & Order Status Helpers', () => {
 
     assert.equal(isReservationMovement('ORDER_APPROVAL_RESERVATION'), true)
     assert.equal(isReservationMovement('ORDER_CANCELLATION_RELEASE'), true)
+    assert.equal(isReservationMovement('SHIPMENT_DISPATCH_DEDUCTION'), false)
     assert.equal(isReservationMovement('SHIPMENT_DELIVERY_DEDUCTION'), false)
   })
 })
@@ -82,9 +93,10 @@ describe('Frontend Order Review, Shipment Delivery & Stock Movement API Helpers'
       await reviewOrderApi('ORD-123', 'approve')
       await fetchOrderDetailsApi('ORD-123')
       await fetchInventoryMovementsApi({ orderId: 'ORD-123', productId: 'PRD-001' })
-      await deliverShipmentApi('SHP-123', { delivered_quantity: 60 })
+      await dispatchShipmentApi('SHP-123', { dispatched_quantity: 60, partial: true })
+      await deliverShipmentApi('SHP-123', { delivered_quantity: 40 })
 
-      assert.equal(calls.length, 4)
+      assert.equal(calls.length, 5)
       assert.equal(calls[0].url, buildApiUrl('/api/orders/ORD-123/review'))
       assert.equal(calls[0].method, 'PATCH')
       assert.equal(JSON.parse(calls[0].body).decision, 'approve')
@@ -93,9 +105,12 @@ describe('Frontend Order Review, Shipment Delivery & Stock Movement API Helpers'
         calls[2].url,
         buildApiUrl('/api/inventory/movements?order_id=ORD-123&product_id=PRD-001')
       )
-      assert.equal(calls[3].url, buildApiUrl('/api/shipments/SHP-123/deliver'))
+      assert.equal(calls[3].url, buildApiUrl('/api/shipments/SHP-123/dispatch'))
       assert.equal(calls[3].method, 'POST')
-      assert.equal(JSON.parse(calls[3].body).delivered_quantity, 60)
+      assert.equal(JSON.parse(calls[3].body).dispatched_quantity, 60)
+      assert.equal(calls[4].url, buildApiUrl('/api/shipments/SHP-123/deliver'))
+      assert.equal(calls[4].method, 'POST')
+      assert.equal(JSON.parse(calls[4].body).delivered_quantity, 40)
     } finally {
       globalThis.fetch = originalFetch
       delete globalThis.localStorage

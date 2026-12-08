@@ -113,6 +113,9 @@ class Phase3ShipmentWorkflowTests(unittest.TestCase):
                                     WHEN movement_type IN (
                                         'ORDER_APPROVAL_DEDUCTION',
                                         'ORDER_CANCELLATION_RESTORE',
+                                        'ORDER_APPROVAL_RECONCILE_RESTORE',
+                                        'SHIPMENT_DISPATCH_DEDUCTION',
+                                        'SHIPMENT_PARTIAL_DISPATCH_DEDUCTION',
                                         'SHIPMENT_DELIVERY_DEDUCTION',
                                         'SHIPMENT_PARTIAL_DELIVERY_DEDUCTION'
                                     ) THEN quantity_delta
@@ -125,6 +128,8 @@ class Phase3ShipmentWorkflowTests(unittest.TestCase):
                                         'ORDER_APPROVAL_RESERVATION',
                                         'ORDER_CANCELLATION_RELEASE',
                                         'SHIPMENT_SHORT_CLOSE_RELEASE',
+                                        'SHIPMENT_DISPATCH_DEDUCTION',
+                                        'SHIPMENT_PARTIAL_DISPATCH_DEDUCTION',
                                         'SHIPMENT_DELIVERY_DEDUCTION',
                                         'SHIPMENT_PARTIAL_DELIVERY_DEDUCTION'
                                     ) THEN quantity_delta
@@ -170,14 +175,21 @@ class Phase3ShipmentWorkflowTests(unittest.TestCase):
         self.assertEqual(res.status_code, 200)
         return {'Authorization': f"Bearer {res.get_json()['token']}"}
 
-    def _create_order(self, quantity=5.0, approve=False, reject=False):
+    def _create_order(
+        self,
+        quantity=5.0,
+        approve=False,
+        reject=False,
+        product_id='PRD-001',
+        warehouse_id='WH-001',
+    ):
         res = self.client.post(
             '/api/orders',
             headers=self.sales_headers,
             json={
                 'customer_id': 'CUS-001',
-                'product_id': 'PRD-001',
-                'warehouse_id': 'WH-001',
+                'product_id': product_id,
+                'warehouse_id': warehouse_id,
                 'quantity': quantity,
                 'price': 8.5,
             },
@@ -688,8 +700,8 @@ class Phase3ShipmentWorkflowTests(unittest.TestCase):
         finally:
             conn.close()
 
-    # 17. End-to-end Reserve on Approval -> Deduct On Hand & Release Reservation on Delivery
-    def test_15_delivery_deducts_on_hand_and_releases_reservation(self):
+    # 17. End-to-end Reserve on Approval -> Deduct On Hand & Release Reservation on Dispatch (no double deduct on Delivery)
+    def test_15_dispatch_deducts_on_hand_and_releases_reservation(self):
         inv_initial = self._get_inventory_row('WH-001', 'PRD-001')
         start_qty = float(inv_initial['quantity'])
         start_res = float(inv_initial['reserved'])
@@ -708,25 +720,42 @@ class Phase3ShipmentWorkflowTests(unittest.TestCase):
         self.assertAlmostEqual(float(inv_approved['quantity']), start_qty, places=2)
         self.assertAlmostEqual(float(inv_approved['reserved']), start_res + qty, places=2)
 
-        # Create shipment and advance up to Out for Delivery -> On Hand still untouched, Reserved still held
+        # Create shipment (Ordered) and Pack (Packed) -> On Hand still untouched, Reserved still held
         ship_id = self.client.post(
             '/api/shipments',
             headers=self.wh_headers,
             json={'order_id': order['id'], 'carrier': 'ColdChain Express'},
         ).get_json()['id']
-        for _ in range(3):
+        res_pack = self.client.post(f'/api/shipments/{ship_id}/advance', headers=self.wh_headers, json={})
+        self.assertEqual(res_pack.status_code, 200)
+        self.assertEqual(res_pack.get_json()['status'], 'Packed')
+
+        inv_packed = self._get_inventory_row('WH-001', 'PRD-001')
+        self.assertAlmostEqual(float(inv_packed['quantity']), start_qty, places=2)
+        self.assertAlmostEqual(float(inv_packed['reserved']), start_res + qty, places=2)
+
+        # Dispatch (Packed -> In Transit) -> On Hand deducted (-8), Reserved released (-8)
+        res_dispatched = self.client.post(f'/api/shipments/{ship_id}/advance', headers=self.wh_headers, json={})
+        self.assertEqual(res_dispatched.status_code, 200)
+        self.assertEqual(res_dispatched.get_json()['status'], 'In Transit')
+        self.assertAlmostEqual(float(res_dispatched.get_json()['dispatched_quantity']), qty, places=2)
+
+        inv_post_dispatch = self._get_inventory_row('WH-001', 'PRD-001')
+        self.assertAlmostEqual(float(inv_post_dispatch['quantity']), start_qty - qty, places=2)
+        self.assertAlmostEqual(float(inv_post_dispatch['reserved']), start_res, places=2)
+
+        # Duplicate dispatch attempt fails cleanly with 400 and leaves stock unchanged
+        dup_dispatch = self.client.post(f'/api/shipments/{ship_id}/dispatch', headers=self.wh_headers, json={})
+        self.assertEqual(dup_dispatch.status_code, 400)
+        inv_after_dup_dispatch = self._get_inventory_row('WH-001', 'PRD-001')
+        self.assertAlmostEqual(float(inv_after_dup_dispatch['quantity']), start_qty - qty, places=2)
+        self.assertAlmostEqual(float(inv_after_dup_dispatch['reserved']), start_res, places=2)
+
+        # Advancing Out for Delivery -> Delivered must NOT double-deduct
+        for _ in range(2):
             res_step = self.client.post(f'/api/shipments/{ship_id}/advance', headers=self.wh_headers, json={})
             self.assertEqual(res_step.status_code, 200)
-
-        inv_pre_delivery = self._get_inventory_row('WH-001', 'PRD-001')
-        self.assertAlmostEqual(float(inv_pre_delivery['quantity']), start_qty, places=2)
-        self.assertAlmostEqual(float(inv_pre_delivery['reserved']), start_res + qty, places=2)
-
-        # Confirm Delivered -> On Hand deducted (-8), Reserved released (-8)
-        res_delivered = self.client.post(f'/api/shipments/{ship_id}/advance', headers=self.wh_headers, json={})
-        self.assertEqual(res_delivered.status_code, 200)
-        self.assertEqual(res_delivered.get_json()['status'], 'Delivered')
-        self.assertAlmostEqual(float(res_delivered.get_json()['delivered_quantity']), qty, places=2)
+        self.assertEqual(self._db_shipment_row(ship_id)['status'], 'Delivered')
 
         inv_post_delivery = self._get_inventory_row('WH-001', 'PRD-001')
         self.assertAlmostEqual(float(inv_post_delivery['quantity']), start_qty - qty, places=2)
@@ -739,8 +768,8 @@ class Phase3ShipmentWorkflowTests(unittest.TestCase):
         self.assertAlmostEqual(float(inv_after_dup['quantity']), start_qty - qty, places=2)
         self.assertAlmostEqual(float(inv_after_dup['reserved']), start_res, places=2)
 
-    # 18. Partial delivery deducts only delivered qty and releases only matching reservation
-    def test_16_partial_delivery_deducts_only_delivered_quantity(self):
+    # 18. Partial dispatch deducts only dispatched qty and releases only matching reservation
+    def test_16_partial_dispatch_deducts_only_dispatched_quantity(self):
         inv_initial = self._get_inventory_row('WH-001', 'PRD-001')
         start_qty = float(inv_initial['quantity'])
         start_res = float(inv_initial['reserved'])
@@ -752,48 +781,53 @@ class Phase3ShipmentWorkflowTests(unittest.TestCase):
             json={'order_id': order['id'], 'carrier': 'Partial Carrier'},
         ).get_json()['id']
 
-        # Ordered -> Packed -> In Transit
-        self.assertEqual(self.client.post(f'/api/shipments/{ship_id}/advance', headers=self.wh_headers, json={}).status_code, 200)
+        # Ordered -> Packed
         self.assertEqual(self.client.post(f'/api/shipments/{ship_id}/advance', headers=self.wh_headers, json={}).status_code, 200)
 
-        # Partial delivery of 6 kg out of 10 kg
+        # Partial dispatch of 6 kg out of 10 kg
         res_p1 = self.client.post(
-            f'/api/shipments/{ship_id}/deliver',
+            f'/api/shipments/{ship_id}/dispatch',
             headers=self.wh_headers,
-            json={'delivered_quantity': 6.0},
+            json={'dispatched_quantity': 6.0, 'partial': True},
         )
         self.assertEqual(res_p1.status_code, 200, res_p1.get_json())
-        self.assertEqual(res_p1.get_json()['status'], 'Out for Delivery')
-        self.assertAlmostEqual(float(res_p1.get_json()['delivered_quantity']), 6.0, places=2)
+        self.assertEqual(res_p1.get_json()['status'], 'In Transit')
+        self.assertAlmostEqual(float(res_p1.get_json()['dispatched_quantity']), 6.0, places=2)
 
         inv_p1 = self._get_inventory_row('WH-001', 'PRD-001')
         self.assertAlmostEqual(float(inv_p1['quantity']), start_qty - 6.0, places=2)
         self.assertAlmostEqual(float(inv_p1['reserved']), start_res + 4.0, places=2)
 
-        # Reject over-delivery (> remaining 4 kg)
+        # Reject over-dispatch (> remaining 4 kg)
         res_over = self.client.post(
-            f'/api/shipments/{ship_id}/deliver',
+            f'/api/shipments/{ship_id}/dispatch',
             headers=self.wh_headers,
-            json={'delivered_quantity': 5.0},
+            json={'dispatched_quantity': 5.0},
         )
         self.assertEqual(res_over.status_code, 400)
 
-        # Deliver remaining 4 kg -> completes Delivered & releases final 4 kg reservation
+        # Dispatch remaining 4 kg -> keeps In Transit until delivered, releases final 4 kg reservation
         res_p2 = self.client.post(
-            f'/api/shipments/{ship_id}/deliver',
+            f'/api/shipments/{ship_id}/dispatch',
             headers=self.wh_headers,
-            json={'delivered_quantity': 4.0},
+            json={'dispatched_quantity': 4.0},
         )
         self.assertEqual(res_p2.status_code, 200, res_p2.get_json())
-        self.assertEqual(res_p2.get_json()['status'], 'Delivered')
-        self.assertAlmostEqual(float(res_p2.get_json()['delivered_quantity']), 10.0, places=2)
+        self.assertEqual(res_p2.get_json()['status'], 'In Transit')
+        self.assertAlmostEqual(float(res_p2.get_json()['dispatched_quantity']), 10.0, places=2)
 
         inv_p2 = self._get_inventory_row('WH-001', 'PRD-001')
         self.assertAlmostEqual(float(inv_p2['quantity']), start_qty - 10.0, places=2)
         self.assertAlmostEqual(float(inv_p2['reserved']), start_res, places=2)
 
-    # 19. Failed delivery rolls back inventory and shipment state atomically
-    def test_17_failed_delivery_rolls_back_stock_and_shipment_status(self):
+        # Advancing to Delivered later must keep exact balances without double-deducting
+        self.assertEqual(self.client.post(f'/api/shipments/{ship_id}/deliver', headers=self.wh_headers, json={}).status_code, 200)
+        inv_final = self._get_inventory_row('WH-001', 'PRD-001')
+        self.assertAlmostEqual(float(inv_final['quantity']), start_qty - 10.0, places=2)
+        self.assertAlmostEqual(float(inv_final['reserved']), start_res, places=2)
+
+    # 19. Failed dispatch rolls back inventory and shipment state atomically
+    def test_17_failed_dispatch_rolls_back_stock_and_shipment_status(self):
         from unittest.mock import patch
 
         inv_initial = self._get_inventory_row('WH-001', 'PRD-001')
@@ -806,12 +840,11 @@ class Phase3ShipmentWorkflowTests(unittest.TestCase):
             headers=self.wh_headers,
             json={'order_id': order['id'], 'carrier': 'Rollback Carrier'},
         ).get_json()['id']
-        for _ in range(3):
-            self.assertEqual(self.client.post(f'/api/shipments/{ship_id}/advance', headers=self.wh_headers, json={}).status_code, 200)
+        self.assertEqual(self.client.post(f'/api/shipments/{ship_id}/advance', headers=self.wh_headers, json={}).status_code, 200)
 
         real_conn = get_connection()
 
-        class FailingDeliveryProxy:
+        class FailingDispatchProxy:
             def __init__(self, inner):
                 self._inner = inner
 
@@ -829,7 +862,7 @@ class Phase3ShipmentWorkflowTests(unittest.TestCase):
             def close(self):
                 return self._inner.close()
 
-        with patch('app.api.routes.get_connection', return_value=FailingDeliveryProxy(real_conn)):
+        with patch('app.api.routes.get_connection', return_value=FailingDispatchProxy(real_conn)):
             res_fail = self.client.post(f'/api/shipments/{ship_id}/advance', headers=self.wh_headers, json={})
         self.assertEqual(res_fail.status_code, 500)
 
@@ -837,8 +870,124 @@ class Phase3ShipmentWorkflowTests(unittest.TestCase):
         self.assertAlmostEqual(float(inv_after_fail['quantity']), start_qty, places=2)
         self.assertAlmostEqual(float(inv_after_fail['reserved']), start_res + 3.0, places=2)
         ship_after_fail = self._db_shipment_row(ship_id)
-        self.assertEqual(ship_after_fail['status'], 'Out for Delivery')
+        self.assertEqual(ship_after_fail['status'], 'Packed')
         self.assertAlmostEqual(float(ship_after_fail.get('delivered_quantity') or 0.0), 0.0, places=2)
+
+    # 20. Multiple warehouses isolation, rejection, cancellation, and dynamic Status recalculation
+    def test_18_multi_warehouse_isolation_and_dynamic_status_recalculation(self):
+        inv_res_before = self.client.get('/api/inventory', headers=self.admin_headers)
+        self.assertEqual(inv_res_before.status_code, 200)
+        inv_map_before = {(i['warehouse_id'], i['product_id']): i for i in inv_res_before.get_json()}
+
+        wh1_before = inv_map_before[('WH-001', 'PRD-001')]
+        wh2_before = inv_map_before[('WH-002', 'PRD-003')]
+        self.assertEqual(wh2_before['status'], 'In Stock')
+
+        # Pending orders & rejected order leave all warehouses untouched
+        ord_wh1 = self._create_order(quantity=12.0, product_id='PRD-001', warehouse_id='WH-001', approve=False)
+        ord_wh2 = self._create_order(quantity=155.0, product_id='PRD-003', warehouse_id='WH-002', approve=False)
+        self._create_order(quantity=9.0, product_id='PRD-003', warehouse_id='WH-002', reject=True)
+
+        inv_after_pending = {(i['warehouse_id'], i['product_id']): i for i in self.client.get('/api/inventory', headers=self.admin_headers).get_json()}
+        self.assertAlmostEqual(inv_after_pending[('WH-001', 'PRD-001')]['reserved'], wh1_before['reserved'], places=2)
+        self.assertAlmostEqual(inv_after_pending[('WH-002', 'PRD-003')]['reserved'], wh2_before['reserved'], places=2)
+
+        # Approve both orders -> only their matching warehouse/product records increase Reserved; On Hand unchanged
+        self.assertEqual(self.client.post(f"/api/orders/{ord_wh1['id']}/approve", headers=self.admin_headers).status_code, 200)
+        self.assertEqual(self.client.post(f"/api/orders/{ord_wh2['id']}/approve", headers=self.admin_headers).status_code, 200)
+
+        inv_after_approve = {(i['warehouse_id'], i['product_id']): i for i in self.client.get('/api/inventory', headers=self.admin_headers).get_json()}
+        wh1_app = inv_after_approve[('WH-001', 'PRD-001')]
+        wh2_app = inv_after_approve[('WH-002', 'PRD-003')]
+        self.assertAlmostEqual(wh1_app['quantity'], wh1_before['quantity'], places=2)
+        self.assertAlmostEqual(wh1_app['reserved'], wh1_before['reserved'] + 12.0, places=2)
+        self.assertAlmostEqual(wh1_app['available'], round(wh1_app['quantity'] - wh1_app['reserved'], 2), places=2)
+
+        # WH-002 PRD-003 had available ~269.97, reorder_level 120 -> reserving 155 drops available <= 120 -> Low Stock
+        self.assertAlmostEqual(wh2_app['quantity'], wh2_before['quantity'], places=2)
+        self.assertAlmostEqual(wh2_app['reserved'], wh2_before['reserved'] + 155.0, places=2)
+        self.assertAlmostEqual(wh2_app['available'], round(wh2_app['quantity'] - wh2_app['reserved'], 2), places=2)
+        self.assertEqual(wh2_app['status'], 'Low Stock')
+
+        # Cancel WH-002 order -> releases 155 reservation without changing On Hand, flips Status back to In Stock
+        res_cancel = self.client.delete(
+            f"/api/orders/{ord_wh2['id']}",
+            headers=self.admin_headers,
+            json={'reason': 'Customer cancelled large WH-002 order'},
+        )
+        self.assertEqual(res_cancel.status_code, 200)
+
+        inv_after_cancel = {(i['warehouse_id'], i['product_id']): i for i in self.client.get('/api/inventory', headers=self.admin_headers).get_json()}
+        wh2_cancel = inv_after_cancel[('WH-002', 'PRD-003')]
+        self.assertAlmostEqual(wh2_cancel['quantity'], wh2_before['quantity'], places=2)
+        self.assertAlmostEqual(wh2_cancel['reserved'], wh2_before['reserved'], places=2)
+        self.assertAlmostEqual(wh2_cancel['available'], wh2_before['available'], places=2)
+        self.assertEqual(wh2_cancel['status'], 'In Stock')
+
+    # 21. Legacy ORDER_APPROVAL_DEDUCTION reconciliation avoids double deduction
+    def test_19_legacy_approval_deduction_reconciles_without_double_deduction(self):
+        from pathlib import Path
+        from uuid import uuid4
+
+        sql_path = Path(__file__).resolve().parents[2] / 'database' / 'migrations' / '008_reconcile_legacy_inventory_deductions.sql'
+        reconcile_sql = sql_path.read_text(encoding='utf-8')
+
+        inv_start = self._get_inventory_row('WH-002', 'PRD-003')
+        start_qty = float(inv_start['quantity'])
+        start_res = float(inv_start['reserved'])
+
+        legacy_oid = f"ORD-LEG-{uuid4().hex[:8].upper()}"
+        legacy_mov_id = f"MOV-LEG-{uuid4().hex[:8].upper()}"
+        Phase3ShipmentWorkflowTests.cleanup_order_ids.append(legacy_oid)
+
+        conn = get_connection()
+        try:
+            # Simulate an approved legacy order whose approval prematurely deducted 10 kg from On Hand (reserved untouched)
+            conn.execute(
+                """
+                INSERT INTO orders (id, customer_id, customer, product_id, product, warehouse_id, warehouse, quantity, status)
+                VALUES (%s, 'CUS-001', 'Blue Harbor Foods', 'PRD-003', 'Cooked Shrimp 51/60', 'WH-002', 'Chennai Export Hub', 10.00, 'Approved');
+                """,
+                (legacy_oid,),
+            )
+            conn.execute(
+                "UPDATE inventory SET quantity = quantity - 10.00 WHERE id = 'INV-004';"
+            )
+            conn.execute(
+                """
+                INSERT INTO inventory_movements (
+                    id, inventory_id, warehouse_id, product_id, order_id,
+                    movement_type, quantity_delta, quantity_before, quantity_after,
+                    idempotency_key, performed_by, notes
+                )
+                VALUES (%s, 'INV-004', 'WH-002', 'PRD-003', %s, 'ORDER_APPROVAL_DEDUCTION', -10.00, %s, %s, %s, 'LEGACY', 'Simulated legacy deduction');
+                """,
+                (legacy_mov_id, legacy_oid, start_qty, start_qty - 10.0, f"ORDER_APPROVAL:{legacy_oid}"),
+            )
+            # Execute reconciliation migration SQL
+            conn.execute(reconcile_sql)
+            conn.commit()
+        finally:
+            conn.close()
+
+        # Reconciled: On Hand restored to start_qty, Reserved increased by +10
+        inv_reconciled = self._get_inventory_row('WH-002', 'PRD-003')
+        self.assertAlmostEqual(float(inv_reconciled['quantity']), start_qty, places=2)
+        self.assertAlmostEqual(float(inv_reconciled['reserved']), start_res + 10.0, places=2)
+
+        # Now stage & dispatch that order -> On Hand deducted ONCE (-10), Reserved released (-10)
+        ship_id = self.client.post(
+            '/api/shipments',
+            headers=self.wh_headers,
+            json={'order_id': legacy_oid, 'carrier': 'Legacy Reconciled Carrier'},
+        ).get_json()['id']
+        self.assertEqual(self.client.post(f'/api/shipments/{ship_id}/advance', headers=self.wh_headers, json={}).status_code, 200)
+        res_dispatch = self.client.post(f'/api/shipments/{ship_id}/dispatch', headers=self.wh_headers, json={})
+        self.assertEqual(res_dispatch.status_code, 200, res_dispatch.get_json())
+
+        inv_dispatched = self._get_inventory_row('WH-002', 'PRD-003')
+        self.assertAlmostEqual(float(inv_dispatched['quantity']), start_qty - 10.0, places=2)
+        self.assertAlmostEqual(float(inv_dispatched['reserved']), start_res, places=2)
 
 
 if __name__ == '__main__':

@@ -140,33 +140,41 @@ def _load_inventory(connection):
         """
     ).fetchall()
 
-    return [
-        {
-            'id': row['id'],
-            'warehouse_id': row['warehouse_id'],
-            'product_id': row['product_id'],
-            'quantity': (
-                round(float(row['quantity']), 2)
-                if row['quantity'] is not None
-                else 0.0
-            ),
-            'reserved': (
-                max(0.0, round(float(row['reserved']), 2))
-                if row['reserved'] is not None
-                else 0.0
-            ),
-            'reorder_level': (
-                round(float(row['reorder_level']), 2)
-                if row['reorder_level'] is not None
-                else 0.0
-            ),
-            'unit': row['unit'],
-            'lot_number': row.get('lot_number') or None,
-            'pallet_number': row.get('pallet_number') or None,
-            'storage_location': row.get('storage_location') or None,
-        }
-        for row in rows
-    ]
+    items = []
+    for row in rows:
+        qty = (
+            round(float(row['quantity']), 2)
+            if row['quantity'] is not None
+            else 0.0
+        )
+        res = (
+            max(0.0, round(float(row['reserved']), 2))
+            if row['reserved'] is not None
+            else 0.0
+        )
+        avail = max(0.0, round(qty - res, 2))
+        reorder = (
+            round(float(row['reorder_level']), 2)
+            if row['reorder_level'] is not None
+            else 0.0
+        )
+        items.append(
+            {
+                'id': row['id'],
+                'warehouse_id': row['warehouse_id'],
+                'product_id': row['product_id'],
+                'quantity': qty,
+                'reserved': res,
+                'available': avail,
+                'reorder_level': reorder,
+                'status': 'Low Stock' if avail <= reorder else 'In Stock',
+                'unit': row['unit'],
+                'lot_number': row.get('lot_number') or None,
+                'pallet_number': row.get('pallet_number') or None,
+                'storage_location': row.get('storage_location') or None,
+            }
+        )
+    return items
 
 
 # ============================================================

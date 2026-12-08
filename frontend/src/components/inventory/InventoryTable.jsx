@@ -66,7 +66,7 @@ export default function InventoryTable({
                 const reserved = Math.max(0, Number(item.reserved) || 0)
                 const available = getAvailableStock(item)
                 const reorderLevel = Number(item.reorder_level) || 0
-                const isLow = isLowStock(item) || onHand < reorderLevel
+                const isLow = isLowStock(item)
                 const product = findProduct(products, item.product_id)
                 const warehouse = findWarehouse(warehouses, item.warehouse_id)
 
