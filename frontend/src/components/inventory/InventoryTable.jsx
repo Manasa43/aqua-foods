@@ -8,6 +8,7 @@ import {
   formatQuantity,
   getAvailableStock,
   isLowStock,
+  isReservationMovement,
 } from '../../utils/helpers'
 import SectionHeader from '../common/SectionHeader'
 
@@ -193,6 +194,7 @@ export default function InventoryTable({
                   )
                   const unit = matchingInv?.unit || product?.unit || 'kg'
                   const delta = Number(mov.quantity_delta || 0)
+                  const isReserveEvt = isReservationMovement(mov.movement_type)
                   const dateText = mov.created_at
                     ? new Date(mov.created_at).toLocaleString()
                     : '—'
@@ -214,12 +216,13 @@ export default function InventoryTable({
                       </td>
                       <td>{warehouse?.name || mov.warehouse_id}</td>
                       <td>
-                        <strong style={{ color: delta < 0 ? '#b91c1c' : '#047857' }}>
+                        <strong style={{ color: isReserveEvt ? '#0284c7' : delta < 0 ? '#b91c1c' : '#047857' }}>
                           {delta > 0 ? `+${formatQuantity(delta)}` : formatQuantity(delta)} {unit}
                         </strong>
                       </td>
                       <td>
                         <span style={{ fontSize: '0.82rem', color: 'var(--muted)' }}>
+                          {isReserveEvt ? 'Reserved: ' : 'On Hand: '}
                           {formatQuantity(mov.quantity_before)} &rarr;{' '}
                           <strong style={{ color: 'var(--ink)' }}>
                             {formatQuantity(mov.quantity_after)} {unit}

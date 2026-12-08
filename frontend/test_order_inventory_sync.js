@@ -7,6 +7,7 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import {
   buildApiUrl,
+  deliverShipmentApi,
   fetchInventoryMovementsApi,
   fetchOrderDetailsApi,
   reviewOrderApi,
@@ -15,32 +16,48 @@ import {
   formatMovementType,
   formatOrderStatusLabel,
   getAvailableStock,
+  isReservationMovement,
 } from './src/utils/helpers.js'
 
 describe('Frontend Stock & Order Status Helpers', () => {
-  it('computes available stock accurately before and after approval deduction (500 -> 400)', () => {
+  it('computes available stock across creation, approval reservation, partial delivery, and full delivery (500 -> 400)', () => {
     const stockBefore = { id: 'INV-1', product_id: 'PRD-001', quantity: 500, reserved: 0 }
     assert.equal(getAvailableStock(stockBefore), 500)
 
-    const stockAfterApproval = { ...stockBefore, quantity: 400 }
+    // After Admin approves 100 kg: On Hand stays 500, Reserved becomes 100, Available becomes 400
+    const stockAfterApproval = { ...stockBefore, quantity: 500, reserved: 100 }
     assert.equal(getAvailableStock(stockAfterApproval), 400)
 
-    const stockWithReserved = { id: 'INV-2', product_id: 'PRD-002', quantity: 500, reserved: 150 }
-    assert.equal(getAvailableStock(stockWithReserved), 350)
+    // After Warehouse delivers partial 60 kg: On Hand becomes 440, Reserved becomes 40, Available stays 400
+    const stockAfterPartialDelivery = { ...stockBefore, quantity: 440, reserved: 40 }
+    assert.equal(getAvailableStock(stockAfterPartialDelivery), 400)
+
+    // After Warehouse delivers remaining 40 kg: On Hand becomes 400, Reserved becomes 0, Available stays 400
+    const stockAfterFullDelivery = { ...stockBefore, quantity: 400, reserved: 0 }
+    assert.equal(getAvailableStock(stockAfterFullDelivery), 400)
   })
 
-  it('formats Pending orders as Pending Approval and formats movement types cleanly', () => {
+  it('formats Pending orders as Pending Approval and distinguishes reservation vs deduction movements', () => {
     assert.equal(formatOrderStatusLabel('Pending'), 'Pending Approval')
     assert.equal(formatOrderStatusLabel('Pending review'), 'Pending Approval')
     assert.equal(formatOrderStatusLabel('Approved'), 'Approved')
 
-    assert.equal(formatMovementType('ORDER_APPROVAL_DEDUCTION'), 'Order Approval Deduction')
-    assert.equal(formatMovementType('ORDER_CANCELLATION_RESTORE'), 'Order Cancellation Restore')
+    assert.equal(formatMovementType('ORDER_APPROVAL_RESERVATION'), 'Order Approval Reservation')
+    assert.equal(formatMovementType('ORDER_CANCELLATION_RELEASE'), 'Order Cancellation Release')
+    assert.equal(formatMovementType('SHIPMENT_DELIVERY_DEDUCTION'), 'Shipment Delivery Deduction')
+    assert.equal(
+      formatMovementType('SHIPMENT_PARTIAL_DELIVERY_DEDUCTION'),
+      'Partial Delivery Deduction'
+    )
+
+    assert.equal(isReservationMovement('ORDER_APPROVAL_RESERVATION'), true)
+    assert.equal(isReservationMovement('ORDER_CANCELLATION_RELEASE'), true)
+    assert.equal(isReservationMovement('SHIPMENT_DELIVERY_DEDUCTION'), false)
   })
 })
 
-describe('Frontend Order Review & Stock Movement API Helpers', () => {
-  it('calls review, details, and filtered inventory movements endpoints cleanly', async () => {
+describe('Frontend Order Review, Shipment Delivery & Stock Movement API Helpers', () => {
+  it('calls review, details, filtered movements, and shipment delivery endpoints cleanly', async () => {
     const calls = []
     const originalFetch = globalThis.fetch
     const storage = new Map()
@@ -65,8 +82,9 @@ describe('Frontend Order Review & Stock Movement API Helpers', () => {
       await reviewOrderApi('ORD-123', 'approve')
       await fetchOrderDetailsApi('ORD-123')
       await fetchInventoryMovementsApi({ orderId: 'ORD-123', productId: 'PRD-001' })
+      await deliverShipmentApi('SHP-123', { delivered_quantity: 60 })
 
-      assert.equal(calls.length, 3)
+      assert.equal(calls.length, 4)
       assert.equal(calls[0].url, buildApiUrl('/api/orders/ORD-123/review'))
       assert.equal(calls[0].method, 'PATCH')
       assert.equal(JSON.parse(calls[0].body).decision, 'approve')
@@ -75,6 +93,9 @@ describe('Frontend Order Review & Stock Movement API Helpers', () => {
         calls[2].url,
         buildApiUrl('/api/inventory/movements?order_id=ORD-123&product_id=PRD-001')
       )
+      assert.equal(calls[3].url, buildApiUrl('/api/shipments/SHP-123/deliver'))
+      assert.equal(calls[3].method, 'POST')
+      assert.equal(JSON.parse(calls[3].body).delivered_quantity, 60)
     } finally {
       globalThis.fetch = originalFetch
       delete globalThis.localStorage

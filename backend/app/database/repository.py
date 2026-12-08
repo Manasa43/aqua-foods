@@ -304,10 +304,12 @@ def _load_shipments(connection):
             s.warehouse,
             s.warehouse_id,
             s.tracking_number,
+            COALESCE(s.delivered_quantity, 0) AS delivered_quantity,
             s.created_by,
             s.created_at,
             s.updated_at,
             o.product,
+            o.product_id,
             o.quantity,
             o.unit
         FROM shipments s
@@ -344,6 +346,11 @@ def _load_shipments(connection):
                 'warehouse': row['warehouse'],
                 'warehouse_id': row.get('warehouse_id'),
                 'tracking_number': row['tracking_number'],
+                'delivered_quantity': (
+                    float(row['delivered_quantity'])
+                    if row.get('delivered_quantity') is not None
+                    else 0.0
+                ),
                 'created_by': row.get('created_by'),
                 'created_at': (
                     created_at.isoformat() if hasattr(created_at, 'isoformat') else created_at
@@ -352,6 +359,7 @@ def _load_shipments(connection):
                     updated_at.isoformat() if hasattr(updated_at, 'isoformat') else updated_at
                 ),
                 'product': row.get('product'),
+                'product_id': row.get('product_id'),
                 'quantity': (
                     float(row['quantity'])
                     if row.get('quantity') is not None

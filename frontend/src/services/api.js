@@ -368,6 +368,13 @@ export async function advanceShipmentApi(shipmentId, payload = {}) {
   })
 }
 
+export async function deliverShipmentApi(shipmentId, payload = {}) {
+  return apiRequest(`/api/shipments/${shipmentId}/deliver`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
 // Customer Management
 export async function createCustomerApi(payload) {
   return apiRequest('/api/customers', {

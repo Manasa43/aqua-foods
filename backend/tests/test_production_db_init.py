@@ -260,7 +260,7 @@ print("INIT_DB_ISOLATION_OK")
                     applied = mig_mod.run_migrations(conn)
                     seeded = init_mod.seed_initial_master_data(conn)
 
-                    self.assertEqual(applied, ["001", "002", "003", "004", "005", "006"])
+                    self.assertEqual(applied, ["001", "002", "003", "004", "005", "006", "007"])
                     self.assertEqual(
                         seeded,
                         {"warehouses": 4, "products": 3, "customers": 3, "inventory": 6, "accounts": 3},

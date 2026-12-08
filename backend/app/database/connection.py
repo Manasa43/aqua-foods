@@ -10,7 +10,12 @@ import importlib
 import logging
 import os
 import threading
-from typing import Any, Dict, Optional
+from typing import TYPE_CHECKING, Any, Dict, Optional, cast
+
+if TYPE_CHECKING:
+    from psycopg import Connection
+    from psycopg.rows import DictRow
+    from psycopg_pool import ConnectionPool
 
 from .migrations import run_migrations
 from .users import ensure_auth_schema
@@ -18,7 +23,7 @@ from .users import ensure_auth_schema
 logger = logging.getLogger("aquafoods.database.connection")
 
 # Global pool state (lazily initialized and fork-safe)
-_pool: Optional[Any] = None
+_pool: Optional["ConnectionPool[Connection[DictRow]]"] = None
 _pool_pid: Optional[int] = None
 _pool_lock = threading.Lock()
 
@@ -48,7 +53,7 @@ def _get_psycopg_modules():
         ) from error
 
 
-def get_pool(config: Optional[Dict[str, Any]] = None):
+def get_pool(config: Optional[Dict[str, Any]] = None) -> "ConnectionPool[Connection[DictRow]]":
     """
     Get or lazily initialize the process-local psycopg_pool.ConnectionPool.
     Ensures fork-safety by checking os.getpid() so child worker processes
@@ -98,27 +103,30 @@ def get_pool(config: Optional[Dict[str, Any]] = None):
             timeout,
         )
 
-        pool = ConnectionPool(
-            database_url,
-            min_size=min_size,
-            max_size=max_size,
-            timeout=timeout,
-            close_returns=True,
-            kwargs={"row_factory": dict_row},
-            open=True,
-            name=f"aquafoods-pool-{current_pid}",
+        pool = cast(
+            "ConnectionPool[Connection[DictRow]]",
+            ConnectionPool(
+                database_url,
+                min_size=min_size,
+                max_size=max_size,
+                timeout=timeout,
+                close_returns=True,
+                kwargs={"row_factory": dict_row},
+                open=True,
+                name=f"aquafoods-pool-{current_pid}",
+            ),
         )
 
         _pool = pool
         _pool_pid = current_pid
-        return _pool
+        return pool
 
 
 def connect(
     config: Optional[Dict[str, Any]] = None,
     direct: bool = False,
     timeout: Optional[float] = None,
-):
+) -> "Connection[DictRow]":
     """
     Acquire a connection from the centralized PostgreSQL pool.
     With close_returns=True, calling conn.close() safely returns the connection
@@ -134,7 +142,7 @@ def connect(
     return pool.getconn(timeout=timeout)
 
 
-def connect_direct(config: Optional[Dict[str, Any]] = None):
+def connect_direct(config: Optional[Dict[str, Any]] = None) -> "Connection[DictRow]":
     """
     Open a direct, unpooled PostgreSQL connection.
     Use for migrations, database setup, or standalone scripts that require
@@ -143,9 +151,12 @@ def connect_direct(config: Optional[Dict[str, Any]] = None):
     database_url = _resolve_database_url(config)
     psycopg, dict_row = _get_psycopg_modules()
 
-    return psycopg.connect(
-        database_url,
-        row_factory=dict_row,
+    return cast(
+        "Connection[DictRow]",
+        psycopg.connect(
+            database_url,
+            row_factory=dict_row,
+        ),
     )
 
 

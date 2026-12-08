@@ -56,6 +56,8 @@ class OrderDeleteRejectTests(unittest.TestCase):
                     role=role,
                     is_active=True,
                 )
+                if u is None:
+                    raise RuntimeError(f"Failed to create test user {email}")
                 cls.user_ids[email] = u['id']
         finally:
             conn.close()
@@ -82,9 +84,35 @@ class OrderDeleteRejectTests(unittest.TestCase):
                     cur.execute(
                         """
                         UPDATE inventory i
-                        SET quantity = i.quantity - m.delta_sum
+                        SET
+                            quantity = i.quantity - m.qty_delta_sum,
+                            reserved = GREATEST(0, i.reserved - m.res_delta_sum)
                         FROM (
-                            SELECT inventory_id, SUM(quantity_delta) AS delta_sum
+                            SELECT
+                                inventory_id,
+                                SUM(
+                                    CASE
+                                        WHEN movement_type IN (
+                                            'ORDER_APPROVAL_DEDUCTION',
+                                            'ORDER_CANCELLATION_RESTORE',
+                                            'SHIPMENT_DELIVERY_DEDUCTION',
+                                            'SHIPMENT_PARTIAL_DELIVERY_DEDUCTION'
+                                        ) THEN quantity_delta
+                                        ELSE 0
+                                    END
+                                ) AS qty_delta_sum,
+                                SUM(
+                                    CASE
+                                        WHEN movement_type IN (
+                                            'ORDER_APPROVAL_RESERVATION',
+                                            'ORDER_CANCELLATION_RELEASE',
+                                            'SHIPMENT_SHORT_CLOSE_RELEASE',
+                                            'SHIPMENT_DELIVERY_DEDUCTION',
+                                            'SHIPMENT_PARTIAL_DELIVERY_DEDUCTION'
+                                        ) THEN quantity_delta
+                                        ELSE 0
+                                    END
+                                ) AS res_delta_sum
                             FROM inventory_movements
                             WHERE order_id = ANY(%s)
                             GROUP BY inventory_id
@@ -170,7 +198,8 @@ class OrderDeleteRejectTests(unittest.TestCase):
                 "SELECT * FROM notifications WHERE order_id = %s AND user_id = %s",
                 (order_id, self.user_ids['del_sales1@abcseafoods.com'])
             ).fetchone()
-            self.assertIsNotNone(notif)
+            if notif is None:
+                self.fail("Expected ORDER_REJECTED notification for salesperson")
             self.assertEqual(notif['type'], 'ORDER_REJECTED')
             self.assertIn('credit limit', notif['message'])
         finally:
@@ -372,9 +401,12 @@ class OrderDeleteRejectTests(unittest.TestCase):
         conn = get_connection()
         try:
             inv_before = conn.execute(
-                "SELECT quantity FROM inventory WHERE warehouse_id = 'WH-001' AND product_id = 'PRD-001'"
+                "SELECT quantity, reserved FROM inventory WHERE warehouse_id = 'WH-001' AND product_id = 'PRD-001'"
             ).fetchone()
+            if inv_before is None:
+                self.fail("Expected WH-001/PRD-001 inventory row")
             qty_initial = Decimal(str(inv_before['quantity']))
+            reserved_initial = Decimal(str(inv_before['reserved']))
         finally:
             conn.close()
 
@@ -394,13 +426,16 @@ class OrderDeleteRejectTests(unittest.TestCase):
         res_app = self.client.post(f'/api/orders/{order_id}/approve', headers=self.admin_headers)
         self.assertEqual(res_app.status_code, 200)
 
-        # Verify stock was deducted upon approval
+        # Verify stock was reserved (and On Hand left unchanged) upon approval
         conn = get_connection()
         try:
             inv_after_app = conn.execute(
-                "SELECT quantity FROM inventory WHERE warehouse_id = 'WH-001' AND product_id = 'PRD-001'"
+                "SELECT quantity, reserved FROM inventory WHERE warehouse_id = 'WH-001' AND product_id = 'PRD-001'"
             ).fetchone()
-            self.assertEqual(Decimal(str(inv_after_app['quantity'])), qty_initial - qty_ordered)
+            if inv_after_app is None:
+                self.fail("Expected WH-001/PRD-001 inventory row after approval")
+            self.assertEqual(Decimal(str(inv_after_app['quantity'])), qty_initial)
+            self.assertEqual(Decimal(str(inv_after_app['reserved'])), reserved_initial + qty_ordered)
         finally:
             conn.close()
 
@@ -416,25 +451,30 @@ class OrderDeleteRejectTests(unittest.TestCase):
         self.assertFalse(cancelled.get('deleted'))
         self.assertEqual(cancelled.get('status'), 'Cancelled')
 
-        # 3. Verify stock was RESTORED back to original quantity
+        # 3. Verify reservation was RELEASED back to original reserved while On Hand stayed intact
         conn = get_connection()
         try:
             inv_after_cancel = conn.execute(
-                "SELECT quantity FROM inventory WHERE warehouse_id = 'WH-001' AND product_id = 'PRD-001'"
+                "SELECT quantity, reserved FROM inventory WHERE warehouse_id = 'WH-001' AND product_id = 'PRD-001'"
             ).fetchone()
+            if inv_after_cancel is None:
+                self.fail("Expected WH-001/PRD-001 inventory row after cancellation")
             self.assertEqual(Decimal(str(inv_after_cancel['quantity'])), qty_initial)
+            self.assertEqual(Decimal(str(inv_after_cancel['reserved'])), reserved_initial)
 
-            # Verify compensating inventory movement
+            # Verify compensating reservation release movement
             restore_mov = conn.execute(
-                "SELECT * FROM inventory_movements WHERE order_id = %s AND movement_type = 'ORDER_CANCELLATION_RESTORE'",
+                "SELECT * FROM inventory_movements WHERE order_id = %s AND movement_type = 'ORDER_CANCELLATION_RELEASE'",
                 (order_id,)
             ).fetchone()
-            self.assertIsNotNone(restore_mov)
-            self.assertEqual(Decimal(str(restore_mov['quantity_delta'])), qty_ordered)
+            if restore_mov is None:
+                self.fail("Expected ORDER_CANCELLATION_RELEASE inventory movement")
+            self.assertEqual(Decimal(str(restore_mov['quantity_delta'])), -qty_ordered)
 
             # Verify invoice is VOIDED
             invoice = conn.execute("SELECT * FROM invoices WHERE order_id = %s", (order_id,)).fetchone()
-            self.assertIsNotNone(invoice)
+            if invoice is None:
+                self.fail("Expected invoice for cancelled order")
             self.assertEqual(invoice['status'], 'VOIDED')
 
             # Verify QBO outbox is CANCELLED
@@ -447,7 +487,8 @@ class OrderDeleteRejectTests(unittest.TestCase):
 
             # Verify order row still exists in DB with status Cancelled
             order_row = conn.execute("SELECT * FROM orders WHERE id = %s", (order_id,)).fetchone()
-            self.assertIsNotNone(order_row)
+            if order_row is None:
+                self.fail("Expected cancelled order row in database")
             self.assertEqual(order_row['status'], 'Cancelled')
             history = json.loads(order_row['status_history'])
             self.assertTrue(any(h.get('status') == 'Cancelled' and 'prior to packing' in h.get('reason', '') for h in history))

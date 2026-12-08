@@ -349,10 +349,65 @@ print("ACTUAL_LOADER_ISOLATION_VERIFIED_CLEAN")
                     self.assertGreaterEqual(mock_conn.commit.call_count, 2)
 
     def test_framework_modules_remain_unloaded(self):
-        """Verifies that app, routes, and flask remain completely unloaded."""
-        self.assertNotIn("app", sys.modules)
-        self.assertNotIn("app.api.routes", sys.modules)
-        self.assertNotIn("flask", sys.modules)
+        """Verifies in a clean interpreter that loading/running migrate.py leaves app, routes, flask, and psycopg unloaded."""
+        probe_code = """
+import importlib.util
+import os
+import sys
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+repo_root = Path('.').resolve()
+migrate_path = repo_root / "database" / "scripts" / "migrate.py"
+spec = importlib.util.spec_from_file_location("migrate_mod", migrate_path)
+migrate_mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(migrate_mod)
+
+mock_conn = MagicMock()
+mock_conn.info.host = "127.0.0.1"
+mock_conn.info.port = 5432
+mock_cur = MagicMock()
+mock_cur.fetchone.return_value = {
+    "current_database": "aquafoods_production",
+    "current_user": "postgres",
+    "inet_server_addr": "127.0.0.1",
+    "inet_server_port": 5432,
+}
+mock_conn.cursor.return_value.__enter__.return_value = mock_cur
+mock_conn.__enter__.return_value = mock_conn
+mock_psycopg = MagicMock()
+mock_psycopg.connect.return_value = mock_conn
+
+with patch.dict(os.environ, {"DATABASE_URL": "postgresql://u:p@127.0.0.1:5432/aquafoods_production"}):
+    with patch.dict(sys.modules, {"psycopg": mock_psycopg, "psycopg.rows": MagicMock()}):
+        with patch.object(migrate_mod, "_load_isolated_module", return_value=MagicMock()):
+            migrate_mod.run_standalone_migrations(
+                target_db="aquafoods_production",
+                expected_host="127.0.0.1",
+                expected_port=5432,
+            )
+
+for forbidden in ("app", "app.api.routes", "flask"):
+    assert forbidden not in sys.modules, f"{forbidden} unexpectedly loaded into sys.modules"
+
+print("FRAMEWORK_MODULES_UNLOADED_OK")
+"""
+        env = dict(os.environ)
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+        result = subprocess.run(
+            [sys.executable, "-B", "-c", probe_code],
+            cwd=str(REPO_ROOT),
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(
+            result.returncode,
+            0,
+            f"Framework isolation probe failed (code {result.returncode}):\n{result.stderr}\n{result.stdout}",
+        )
+        self.assertIn("FRAMEWORK_MODULES_UNLOADED_OK", result.stdout)
 
 
 if __name__ == "__main__":

@@ -30,11 +30,19 @@ export default function ShipmentModal({
 
   const initialOrder = approvedOrders.find((o) => o.id === resolvedInitialOrderId)
 
+  const totalOrderQty = Number(shipment?.quantity || 0)
+  const prevDeliveredQty = Number(shipment?.delivered_quantity || 0)
+  const remainingOrderQty = Math.max(0, Number((totalOrderQty - prevDeliveredQty).toFixed(2)))
+
   const [orderId, setOrderId] = useState(resolvedInitialOrderId)
   const [carrier, setCarrier] = useState(shipment?.carrier || '')
   const [trackingNumber, setTrackingNumber] = useState(shipment?.tracking_number || '')
   const [eta, setEta] = useState(shipment?.eta || '')
   const [status, setStatus] = useState(currentStage)
+  const [deliveredQuantity, setDeliveredQuantity] = useState(
+    remainingOrderQty > 0 ? String(remainingOrderQty) : ''
+  )
+  const [keepRemainingOpen, setKeepRemainingOpen] = useState(false)
   const [eventTitle, setEventTitle] = useState('')
   const [eventLocation, setEventLocation] = useState(
     shipment?.warehouse || initialOrder?.warehouse || ''
@@ -50,7 +58,7 @@ export default function ShipmentModal({
 
     try {
       if (isEditing) {
-        await onSave({
+        const deliveryPayload = {
           id: shipment.id,
           status,
           carrier,
@@ -58,7 +66,16 @@ export default function ShipmentModal({
           eta,
           event_title: eventTitle.trim() || undefined,
           event_location: eventLocation.trim() || undefined,
-        })
+        }
+        if (status === 'Delivered' || (keepRemainingOpen && deliveredQuantity !== '')) {
+          if (deliveredQuantity !== '') {
+            deliveryPayload.delivered_quantity = Number(deliveredQuantity)
+          }
+          if (keepRemainingOpen) {
+            deliveryPayload.partial = true
+          }
+        }
+        await onSave(deliveryPayload)
       } else {
         if (!orderId) {
           throw new Error('Please select an approved order to fulfill')
@@ -209,6 +226,40 @@ export default function ShipmentModal({
             Sequence: {SHIPMENT_STAGES.join(' \u2192 ')}
           </small>
         </div>
+
+        {isEditing && (status === 'Delivered' || currentStage === 'In Transit' || currentStage === 'Out for Delivery') && (
+          <div className="full-width" style={{ padding: '12px', background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '8px', marginTop: '6px' }}>
+            <label htmlFor="deliveredQuantity">
+              Delivered Quantity ({shipment?.unit || 'kg'})
+            </label>
+            <input
+              id="deliveredQuantity"
+              type="number"
+              min="0.01"
+              max={remainingOrderQty > 0 ? remainingOrderQty : undefined}
+              step="0.01"
+              value={deliveredQuantity}
+              disabled={isLockedDelivered}
+              onChange={(e) => setDeliveredQuantity(e.target.value)}
+            />
+            <small style={{ display: 'block', marginTop: '4px', color: 'var(--muted)' }}>
+              Remaining unfulfilled: {remainingOrderQty} {shipment?.unit || 'kg'} (of {totalOrderQty} {shipment?.unit || 'kg'} ordered).
+            </small>
+            {remainingOrderQty > 0 && Number(deliveredQuantity || 0) > 0 && Number(deliveredQuantity || 0) < remainingOrderQty && (
+              <label style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '8px', cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={keepRemainingOpen}
+                  onChange={(e) => setKeepRemainingOpen(e.target.checked)}
+                  style={{ width: 'auto', margin: 0 }}
+                />
+                <span style={{ fontSize: '0.82rem' }}>
+                  Partial delivery (deduct delivered quantity now and keep remaining quantity reserved)
+                </span>
+              </label>
+            )}
+          </div>
+        )}
 
         {isEditing && (
           <>

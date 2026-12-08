@@ -38,9 +38,35 @@ class PersistenceTests(unittest.TestCase):
                     cur.execute(
                         """
                         UPDATE inventory i
-                        SET quantity = i.quantity - m.delta_sum
+                        SET
+                            quantity = i.quantity - m.qty_delta_sum,
+                            reserved = GREATEST(0, i.reserved - m.res_delta_sum)
                         FROM (
-                            SELECT inventory_id, SUM(quantity_delta) AS delta_sum
+                            SELECT
+                                inventory_id,
+                                SUM(
+                                    CASE
+                                        WHEN movement_type IN (
+                                            'ORDER_APPROVAL_DEDUCTION',
+                                            'ORDER_CANCELLATION_RESTORE',
+                                            'SHIPMENT_DELIVERY_DEDUCTION',
+                                            'SHIPMENT_PARTIAL_DELIVERY_DEDUCTION'
+                                        ) THEN quantity_delta
+                                        ELSE 0
+                                    END
+                                ) AS qty_delta_sum,
+                                SUM(
+                                    CASE
+                                        WHEN movement_type IN (
+                                            'ORDER_APPROVAL_RESERVATION',
+                                            'ORDER_CANCELLATION_RELEASE',
+                                            'SHIPMENT_SHORT_CLOSE_RELEASE',
+                                            'SHIPMENT_DELIVERY_DEDUCTION',
+                                            'SHIPMENT_PARTIAL_DELIVERY_DEDUCTION'
+                                        ) THEN quantity_delta
+                                        ELSE 0
+                                    END
+                                ) AS res_delta_sum
                             FROM inventory_movements
                             WHERE order_id = ANY(%s)
                             GROUP BY inventory_id

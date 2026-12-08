@@ -58,6 +58,12 @@ export default function ShipmentTable({
                     <strong>Product:</strong> {shipment.product || 'Not assigned'} &bull;{' '}
                     <strong>Quantity:</strong>{' '}
                     {shipment.quantity ? `${formatQuantity(shipment.quantity)} ${shipment.unit || ''}` : 'Not assigned'}
+                    {Number(shipment.delivered_quantity || 0) > 0 && shipment.quantity && (
+                      <>
+                        {' '}&bull; <strong>Delivered:</strong>{' '}
+                        {formatQuantity(shipment.delivered_quantity)} / {formatQuantity(shipment.quantity)} {shipment.unit || ''}
+                      </>
+                    )}
                   </p>
                   <p style={{ margin: '4px 0', fontSize: '0.85rem', color: '#475569' }}>
                     <strong>Warehouse:</strong> {shipment.warehouse || 'Not assigned'} &bull;{' '}

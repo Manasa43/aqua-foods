@@ -294,18 +294,18 @@ def approve_order_transaction(
                 400,
             )
 
-        existing_deduction = connection.execute(
+        existing_reservation = connection.execute(
             """
             SELECT id
             FROM inventory_movements
-            WHERE idempotency_key = %s
+            WHERE idempotency_key IN (%s, %s)
             LIMIT 1
             """,
-            (f"ORDER_APPROVAL:{order_id}",),
+            (f"ORDER_APPROVAL_RESERVATION:{order_id}", f"ORDER_APPROVAL:{order_id}"),
         ).fetchone()
-        if existing_deduction:
+        if existing_reservation:
             raise WorkflowError(
-                f"Order {order_id} stock has already been deducted.",
+                f"Order {order_id} stock has already been reserved or deducted.",
                 400,
             )
 
@@ -340,35 +340,36 @@ def approve_order_transaction(
             )
 
         inv = inv_rows[0]
+        unit = order.get("unit") or inv.get("unit") or "kg"
         qty_before = _to_decimal(inv.get("quantity"))
-        reserved = max(Decimal("0.00"), _to_decimal(inv.get("reserved")))
-        available = max(Decimal("0.00"), qty_before - reserved)
+        reserved_before = max(Decimal("0.00"), _to_decimal(inv.get("reserved")))
+        available_before = max(Decimal("0.00"), qty_before - reserved_before)
 
-        if available < ordered_qty:
-            unit = order.get("unit") or inv.get("unit") or "kg"
+        if available_before < ordered_qty:
             raise WorkflowError(
                 f"Insufficient available stock at {order.get('warehouse') or warehouse_id} "
                 f"for {order.get('product') or product_id}: "
-                f"available {float(available):.2f} {unit}, requested {float(ordered_qty):.2f} {unit}.",
+                f"available {float(available_before):.2f} {unit}, requested {float(ordered_qty):.2f} {unit}.",
                 400,
             )
 
-        # Step 3: Deduct ordered quantity exactly once
-        qty_after = (qty_before - ordered_qty).quantize(
+        # Step 3: Reserve ordered quantity (do NOT deduct On Hand stock until dispatch/delivery)
+        reserved_after = (reserved_before + ordered_qty).quantize(
             Decimal("0.01"), rounding=ROUND_HALF_UP
         )
+        available_after = max(Decimal("0.00"), qty_before - reserved_after)
         connection.execute(
             """
             UPDATE inventory
-            SET quantity = %s
+            SET reserved = %s
             WHERE id = %s
             """,
-            (qty_after, inv["id"]),
+            (reserved_after, inv["id"]),
         )
 
         # Step 4: Insert inventory movement with idempotency key
         movement_id = f"MOV-{uuid4().hex[:12].upper()}"
-        movement_idem_key = f"ORDER_APPROVAL:{order_id}"
+        movement_idem_key = f"ORDER_APPROVAL_RESERVATION:{order_id}"
         connection.execute(
             """
             INSERT INTO inventory_movements (
@@ -384,13 +385,17 @@ def approve_order_transaction(
                 warehouse_id,
                 product_id,
                 order_id,
-                "ORDER_APPROVAL_DEDUCTION",
-                -ordered_qty,
-                qty_before,
-                qty_after,
+                "ORDER_APPROVAL_RESERVATION",
+                ordered_qty,
+                reserved_before,
+                reserved_after,
                 movement_idem_key,
                 admin_id,
-                f"Stock deducted upon admin approval of order {order_id}",
+                (
+                    f"Reserved {float(ordered_qty):.2f} {unit} upon admin approval of order {order_id} "
+                    f"(on_hand {float(qty_before):.2f}, reserved {float(reserved_before):.2f} -> {float(reserved_after):.2f}, "
+                    f"available {float(available_before):.2f} -> {float(available_after):.2f})"
+                ),
                 now,
             ),
         )
@@ -940,7 +945,94 @@ def delete_order_transaction(
                     403,
                 )
 
-            # Revert inventory deductions once (skip if already restored)
+            # 1) Release reserved stock for reservation-based approvals (without changing On Hand stock)
+            already_released = any(
+                m.get("movement_type") == "ORDER_CANCELLATION_RELEASE"
+                for m in movements
+            )
+            reservation_movements = [
+                m
+                for m in movements
+                if m.get("movement_type") == "ORDER_APPROVAL_RESERVATION"
+            ]
+            if reservation_movements and not already_released:
+                fulfilled_released = sum(
+                    (
+                        abs(Decimal(str(m.get("quantity_delta") or 0)))
+                        for m in movements
+                        if m.get("movement_type")
+                        in {
+                            "SHIPMENT_DELIVERY_DEDUCTION",
+                            "SHIPMENT_PARTIAL_DELIVERY_DEDUCTION",
+                            "SHIPMENT_SHORT_CLOSE_RELEASE",
+                        }
+                    ),
+                    Decimal("0.00"),
+                )
+                remaining_to_release_total = max(
+                    Decimal("0.00"),
+                    sum(
+                        (
+                            abs(Decimal(str(m.get("quantity_delta") or 0)))
+                            for m in reservation_movements
+                        ),
+                        Decimal("0.00"),
+                    )
+                    - fulfilled_released,
+                )
+                if remaining_to_release_total > Decimal("0.00"):
+                    target_inv_id = reservation_movements[0].get("inventory_id")
+                    if target_inv_id:
+                        inv = connection.execute(
+                            "SELECT id, quantity, reserved FROM inventory WHERE id = %s FOR UPDATE",
+                            (target_inv_id,),
+                        ).fetchone()
+                        if inv:
+                            reserved_before = max(
+                                Decimal("0.00"), Decimal(str(inv.get("reserved") or 0))
+                            )
+                            release_qty = min(reserved_before, remaining_to_release_total).quantize(
+                                Decimal("0.01"), rounding=ROUND_HALF_UP
+                            )
+                            if release_qty > Decimal("0.00"):
+                                reserved_after = max(
+                                    Decimal("0.00"),
+                                    (reserved_before - release_qty).quantize(
+                                        Decimal("0.01"), rounding=ROUND_HALF_UP
+                                    ),
+                                )
+                                connection.execute(
+                                    "UPDATE inventory SET reserved = %s WHERE id = %s",
+                                    (reserved_after, target_inv_id),
+                                )
+                                release_mov_id = f"MOV-{uuid4().hex[:12].upper()}"
+                                release_key = f"ORDER_CANCEL_RELEASE:{order_id}"
+                                connection.execute(
+                                    """
+                                    INSERT INTO inventory_movements (
+                                        id, inventory_id, warehouse_id, product_id, order_id,
+                                        movement_type, quantity_delta, quantity_before, quantity_after,
+                                        idempotency_key, performed_by, notes, created_at
+                                    )
+                                    VALUES (%s, %s, %s, %s, %s, 'ORDER_CANCELLATION_RELEASE', %s, %s, %s, %s, %s, %s, %s)
+                                    """,
+                                    (
+                                        release_mov_id,
+                                        target_inv_id,
+                                        reservation_movements[0].get("warehouse_id"),
+                                        reservation_movements[0].get("product_id"),
+                                        order_id,
+                                        -release_qty,
+                                        reserved_before,
+                                        reserved_after,
+                                        release_key,
+                                        actor_id,
+                                        f"Released reserved stock ({float(release_qty):.2f}) upon order cancellation for {order_id}",
+                                        now,
+                                    ),
+                                )
+
+            # 2) Legacy safeguard: revert direct on-hand deductions for historical orders (if any)
             already_restored = any(
                 m.get("movement_type") == "ORDER_CANCELLATION_RESTORE"
                 for m in movements

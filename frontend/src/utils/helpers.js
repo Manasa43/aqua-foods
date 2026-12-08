@@ -49,8 +49,32 @@ export function formatOrderStatusLabel(status) {
   return status || ''
 }
 
+export function isReservationMovement(movementType) {
+  const normalized = String(movementType || '').toUpperCase().trim()
+  return (
+    normalized === 'ORDER_APPROVAL_RESERVATION' ||
+    normalized === 'ORDER_CANCELLATION_RELEASE' ||
+    normalized === 'SHIPMENT_SHORT_CLOSE_RELEASE'
+  )
+}
+
 export function formatMovementType(movementType) {
   const normalized = String(movementType || '').toUpperCase().trim()
+  if (normalized === 'ORDER_APPROVAL_RESERVATION') {
+    return 'Order Approval Reservation'
+  }
+  if (normalized === 'ORDER_CANCELLATION_RELEASE') {
+    return 'Order Cancellation Release'
+  }
+  if (normalized === 'SHIPMENT_DELIVERY_DEDUCTION') {
+    return 'Shipment Delivery Deduction'
+  }
+  if (normalized === 'SHIPMENT_PARTIAL_DELIVERY_DEDUCTION') {
+    return 'Partial Delivery Deduction'
+  }
+  if (normalized === 'SHIPMENT_SHORT_CLOSE_RELEASE') {
+    return 'Short-Close Reservation Release'
+  }
   if (normalized === 'ORDER_APPROVAL_DEDUCTION') {
     return 'Order Approval Deduction'
   }

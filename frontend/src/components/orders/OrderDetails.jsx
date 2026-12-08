@@ -8,6 +8,7 @@ import {
   formatMovementType,
   formatOrderStatusLabel,
   formatQuantity,
+  isReservationMovement,
 } from '../../utils/helpers'
 
 const normalizePaymentStatus = (invoice) => {
@@ -108,7 +109,7 @@ export default function OrderDetails({
       setShowRejectBox(false)
       setReviewSuccess(
         decision === 'approve'
-          ? `Order ${order.id} approved. Warehouse inventory deducted and synchronized.`
+          ? `Order ${order.id} approved. Stock reserved and available inventory updated.`
           : `Order ${order.id} was rejected successfully.`
       )
     } catch (err) {
@@ -207,7 +208,9 @@ export default function OrderDetails({
           <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
             {stockMovements.map((mov) => {
               const delta = Number(mov.quantity_delta || 0)
+              const isReserveEvt = isReservationMovement(mov.movement_type)
               const deltaLabel = `${delta > 0 ? '+' : ''}${formatQuantity(delta)} ${order.unit || 'kg'}`
+              const balanceTypeLabel = isReserveEvt ? 'Reserved' : 'On Hand'
               return (
                 <div
                   key={mov.id}
@@ -230,11 +233,11 @@ export default function OrderDetails({
                     </span>
                   </div>
                   <div style={{ textAlign: 'right' }}>
-                    <strong style={{ color: delta < 0 ? '#b91c1c' : '#047857' }}>
+                    <strong style={{ color: isReserveEvt ? '#0284c7' : delta < 0 ? '#b91c1c' : '#047857' }}>
                       {deltaLabel}
                     </strong>
                     <span style={{ color: 'var(--muted)', marginLeft: '8px' }}>
-                      ({formatQuantity(mov.quantity_before)} &rarr; {formatQuantity(mov.quantity_after)} {order.unit || 'kg'})
+                      ({balanceTypeLabel}: {formatQuantity(mov.quantity_before)} &rarr; {formatQuantity(mov.quantity_after)} {order.unit || 'kg'})
                     </span>
                   </div>
                 </div>

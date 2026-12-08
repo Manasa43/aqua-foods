@@ -140,8 +140,8 @@ export default function OrderForm({ customers, products, warehouses, inventory =
             ? `${availableStock.toFixed(2)} ${selected?.unit || 'kg'} available at selected warehouse.`
             : 'No inventory record at selected warehouse.'}{' '}
           {hasLowOrInsufficientStock
-            ? 'Requested quantity exceeds current stock; order can still be submitted as Pending, but Admin approval requires sufficient stock.'
-            : 'Stock is not reserved upon submission and will be deducted only upon Admin approval.'}
+            ? 'Requested quantity exceeds current available stock; order can still be submitted as Pending, but Admin approval requires sufficient available stock.'
+            : 'Stock is not deducted upon submission; required quantity will be reserved on Admin approval and deducted upon delivery.'}
         </div>
 
         {error && <p className="form-error">{error}</p>}

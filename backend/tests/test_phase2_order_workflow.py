@@ -99,9 +99,35 @@ class Phase2OrderWorkflowTests(unittest.TestCase):
                 cur.execute(
                     """
                     UPDATE inventory i
-                    SET quantity = i.quantity - m.delta_sum
+                    SET
+                        quantity = i.quantity - m.qty_delta_sum,
+                        reserved = GREATEST(0, i.reserved - m.res_delta_sum)
                     FROM (
-                        SELECT inventory_id, SUM(quantity_delta) AS delta_sum
+                        SELECT
+                            inventory_id,
+                            SUM(
+                                CASE
+                                    WHEN movement_type IN (
+                                        'ORDER_APPROVAL_DEDUCTION',
+                                        'ORDER_CANCELLATION_RESTORE',
+                                        'SHIPMENT_DELIVERY_DEDUCTION',
+                                        'SHIPMENT_PARTIAL_DELIVERY_DEDUCTION'
+                                    ) THEN quantity_delta
+                                    ELSE 0
+                                END
+                            ) AS qty_delta_sum,
+                            SUM(
+                                CASE
+                                    WHEN movement_type IN (
+                                        'ORDER_APPROVAL_RESERVATION',
+                                        'ORDER_CANCELLATION_RELEASE',
+                                        'SHIPMENT_SHORT_CLOSE_RELEASE',
+                                        'SHIPMENT_DELIVERY_DEDUCTION',
+                                        'SHIPMENT_PARTIAL_DELIVERY_DEDUCTION'
+                                    ) THEN quantity_delta
+                                    ELSE 0
+                                END
+                            ) AS res_delta_sum
                         FROM inventory_movements
                         WHERE order_id = ANY(%s)
                         GROUP BY inventory_id
@@ -200,8 +226,8 @@ class Phase2OrderWorkflowTests(unittest.TestCase):
         self.assertEqual(shp_count, 0)
         self.assertEqual(mov_count, 0)
 
-    def test_03_04_05_approval_deducts_stock_creates_invoice_and_outbox_job(self):
-        """3, 4 & 5. Approval deducts stock once, inserts movement, creates 1 invoice & 1 QBO outbox job, no shipment."""
+    def test_03_04_05_approval_reserves_stock_creates_invoice_and_outbox_job(self):
+        """3, 4 & 5. Approval reserves stock (does not deduct On Hand), creates 1 invoice & 1 QBO outbox job, no shipment."""
         inv_before = self._get_inventory_row('WH-001', 'PRD-001')
         order = self._create_order(quantity=4, warehouse_id='WH-001', product_id='PRD-001')
 
@@ -214,8 +240,8 @@ class Phase2OrderWorkflowTests(unittest.TestCase):
         self.assertIsNotNone(approved['invoice_id'])
 
         inv_after = self._get_inventory_row('WH-001', 'PRD-001')
-        self.assertAlmostEqual(float(inv_after['quantity']), float(inv_before['quantity']) - 4.0, places=2)
-        self.assertEqual(float(inv_after['reserved']), float(inv_before['reserved']))
+        self.assertAlmostEqual(float(inv_after['quantity']), float(inv_before['quantity']), places=2)
+        self.assertAlmostEqual(float(inv_after['reserved']), float(inv_before['reserved']) + 4.0, places=2)
 
         conn = get_connection()
         try:
@@ -240,9 +266,9 @@ class Phase2OrderWorkflowTests(unittest.TestCase):
             conn.close()
 
         self.assertEqual(len(movements), 1)
-        self.assertEqual(movements[0]['movement_type'], 'ORDER_APPROVAL_DEDUCTION')
-        self.assertAlmostEqual(float(movements[0]['quantity_delta']), -4.0, places=2)
-        self.assertEqual(movements[0]['idempotency_key'], f'ORDER_APPROVAL:{order["id"]}')
+        self.assertEqual(movements[0]['movement_type'], 'ORDER_APPROVAL_RESERVATION')
+        self.assertAlmostEqual(float(movements[0]['quantity_delta']), 4.0, places=2)
+        self.assertEqual(movements[0]['idempotency_key'], f'ORDER_APPROVAL_RESERVATION:{order["id"]}')
 
         self.assertEqual(len(invoices), 1)
         self.assertEqual(invoices[0]['id'], approved['invoice_id'])
@@ -324,7 +350,7 @@ class Phase2OrderWorkflowTests(unittest.TestCase):
         self.assertEqual(float(inv_after_resubmit['reserved']), float(inv_before['reserved']))
 
     def test_10_duplicate_approval_prevented(self):
-        """10. Duplicate approval of an already approved order returns 400 and does not deduct twice."""
+        """10. Duplicate approval of an already approved order returns 400 and does not reserve/deduct twice."""
         inv_before = self._get_inventory_row('WH-001', 'PRD-001')
         order = self._create_order(quantity=3, warehouse_id='WH-001', product_id='PRD-001')
 
@@ -335,10 +361,11 @@ class Phase2OrderWorkflowTests(unittest.TestCase):
         self.assertEqual(res2.status_code, 400)
 
         inv_after = self._get_inventory_row('WH-001', 'PRD-001')
-        self.assertAlmostEqual(float(inv_after['quantity']), float(inv_before['quantity']) - 3.0, places=2)
+        self.assertAlmostEqual(float(inv_after['quantity']), float(inv_before['quantity']), places=2)
+        self.assertAlmostEqual(float(inv_after['reserved']), float(inv_before['reserved']) + 3.0, places=2)
 
     def test_11_concurrent_approvals_prevent_double_deduction_and_overselling(self):
-        """11. Concurrent approval attempts cannot deduct stock twice or oversell scarce inventory."""
+        """11. Concurrent approval attempts cannot reserve stock twice or oversell scarce inventory."""
         inv_before = self._get_inventory_row('WH-001', 'PRD-001')
         order = self._create_order(quantity=5, warehouse_id='WH-001', product_id='PRD-001')
 
@@ -362,7 +389,8 @@ class Phase2OrderWorkflowTests(unittest.TestCase):
 
         self.assertEqual(sorted(results), [200, 400])
         inv_after = self._get_inventory_row('WH-001', 'PRD-001')
-        self.assertAlmostEqual(float(inv_after['quantity']), float(inv_before['quantity']) - 5.0, places=2)
+        self.assertAlmostEqual(float(inv_after['quantity']), float(inv_before['quantity']), places=2)
+        self.assertAlmostEqual(float(inv_after['reserved']), float(inv_before['reserved']) + 5.0, places=2)
 
         conn = get_connection()
         try:
@@ -537,18 +565,20 @@ class Phase2OrderWorkflowTests(unittest.TestCase):
                 conn.close()
 
     def test_16_inventory_movements_endpoint_and_cancellation_restore_lifecycle(self):
-        """16. Full approval deduction, /api/inventory/movements history with RBAC, and cancellation restoration."""
+        """16. Full approval reservation, /api/inventory/movements history with RBAC, and cancellation release."""
         inv_before = self._get_inventory_row('WH-001', 'PRD-001')
         start_qty = float(inv_before['quantity'])
+        start_reserved = float(inv_before['reserved'])
         order_qty = 10.0
 
-        # 1. Place order -> Pending; stock remains unchanged
+        # 1. Place order -> Pending; On Hand & Reserved remain unchanged
         order = self._create_order(quantity=order_qty, warehouse_id='WH-001', product_id='PRD-001')
         self.assertEqual(order['status'], 'Pending')
         inv_pending = self._get_inventory_row('WH-001', 'PRD-001')
         self.assertAlmostEqual(float(inv_pending['quantity']), start_qty, places=2)
+        self.assertAlmostEqual(float(inv_pending['reserved']), start_reserved, places=2)
 
-        # 2. Approve via /review -> exact stock deducted
+        # 2. Approve via /review -> reserves exact quantity without deducting On Hand
         res_review = self.client.patch(
             f'/api/orders/{order["id"]}/review',
             headers=self.admin_headers,
@@ -558,7 +588,8 @@ class Phase2OrderWorkflowTests(unittest.TestCase):
         self.assertEqual(res_review.get_json()['status'], 'Approved')
 
         inv_after_approve = self._get_inventory_row('WH-001', 'PRD-001')
-        self.assertAlmostEqual(float(inv_after_approve['quantity']), start_qty - order_qty, places=2)
+        self.assertAlmostEqual(float(inv_after_approve['quantity']), start_qty, places=2)
+        self.assertAlmostEqual(float(inv_after_approve['reserved']), start_reserved + order_qty, places=2)
 
         # 3. Verify GET /api/inventory/movements & RBAC
         self.assertEqual(self.client.get('/api/inventory/movements').status_code, 401)
@@ -571,8 +602,8 @@ class Phase2OrderWorkflowTests(unittest.TestCase):
         self.assertEqual(len(movs), 1)
         self.assertEqual(movs[0]['order_id'], order['id'])
         self.assertEqual(movs[0]['product_id'], 'PRD-001')
-        self.assertEqual(movs[0]['movement_type'], 'ORDER_APPROVAL_DEDUCTION')
-        self.assertAlmostEqual(float(movs[0]['quantity_delta']), -order_qty, places=2)
+        self.assertEqual(movs[0]['movement_type'], 'ORDER_APPROVAL_RESERVATION')
+        self.assertAlmostEqual(float(movs[0]['quantity_delta']), order_qty, places=2)
         self.assertIsNotNone(movs[0]['created_at'])
 
         res_sales_mov = self.client.get(
@@ -582,7 +613,7 @@ class Phase2OrderWorkflowTests(unittest.TestCase):
         self.assertEqual(res_sales_mov.status_code, 200)
         self.assertEqual(len(res_sales_mov.get_json()['movements']), 1)
 
-        # 4. Cancel approved order -> stock restored and restore transaction logged
+        # 4. Cancel approved order -> reservation released without changing On Hand
         res_cancel = self.client.delete(
             f'/api/orders/{order["id"]}',
             headers=self.admin_headers,
@@ -593,6 +624,7 @@ class Phase2OrderWorkflowTests(unittest.TestCase):
 
         inv_after_cancel = self._get_inventory_row('WH-001', 'PRD-001')
         self.assertAlmostEqual(float(inv_after_cancel['quantity']), start_qty, places=2)
+        self.assertAlmostEqual(float(inv_after_cancel['reserved']), start_reserved, places=2)
 
         res_mov_after = self.client.get(
             f'/api/inventory/movements?order_id={order["id"]}',
@@ -600,7 +632,7 @@ class Phase2OrderWorkflowTests(unittest.TestCase):
         )
         self.assertEqual(res_mov_after.status_code, 200)
         types = {m['movement_type'] for m in res_mov_after.get_json()['movements']}
-        self.assertEqual(types, {'ORDER_APPROVAL_DEDUCTION', 'ORDER_CANCELLATION_RESTORE'})
+        self.assertEqual(types, {'ORDER_APPROVAL_RESERVATION', 'ORDER_CANCELLATION_RELEASE'})
 
 
 if __name__ == '__main__':

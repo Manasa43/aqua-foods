@@ -45,6 +45,7 @@ from ..services.order_workflow import (
 from ..services.qbo_invoice_sync import InvoiceSyncError
 from ..services.qbo_outbox_worker import sync_single_invoice_on_demand
 from ..services.shipment_workflow import (
+    confirm_shipment_delivery_transaction,
     create_shipment_transaction,
     update_shipment_transaction,
 )
@@ -994,6 +995,30 @@ def advance_shipment(shipment_id):
         return jsonify({'error': error.message}), error.status_code
     except Exception:
         return jsonify({'error': 'Shipment stage could not be advanced'}), 500
+    finally:
+        conn.close()
+
+    refresh_runtime_data()
+    return jsonify(shipment), 200
+
+
+@app.post('/api/shipments/<shipment_id>/deliver')
+@require_role('WAREHOUSE_PERSON')
+def deliver_shipment(shipment_id):
+    payload = request.get_json(silent=True) or {}
+    current_user = get_authenticated_user()
+    conn = get_connection()
+    try:
+        shipment = confirm_shipment_delivery_transaction(
+            conn,
+            shipment_id,
+            payload,
+            actor_user=current_user,
+        )
+    except WorkflowError as error:
+        return jsonify({'error': error.message}), error.status_code
+    except Exception:
+        return jsonify({'error': 'Shipment delivery could not be confirmed'}), 500
     finally:
         conn.close()
 
