@@ -4,6 +4,7 @@
  */
 
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { describe, it } from 'node:test'
 import {
   buildApiUrl,
@@ -64,6 +65,20 @@ describe('Frontend Stock & Order Status Helpers', () => {
     assert.equal(isReservationMovement('ORDER_CANCELLATION_RELEASE'), true)
     assert.equal(isReservationMovement('SHIPMENT_DISPATCH_DEDUCTION'), false)
     assert.equal(isReservationMovement('SHIPMENT_DELIVERY_DEDUCTION'), false)
+  })
+
+  it('keeps only the single Inventory table without Stock Transaction/Transfer History', () => {
+    const source = readFileSync(
+      new URL('./src/components/inventory/InventoryTable.jsx', import.meta.url),
+      'utf8'
+    )
+    assert.equal((source.match(/<table\b/g) || []).length, 1)
+    assert.equal(source.includes('Stock Transaction History'), false)
+    assert.equal(source.includes('Stock Transfer History'), false)
+    assert.equal(source.includes('fetchInventoryMovementsApi'), false)
+    for (const col of ['Product', 'Warehouse', 'On hand', 'Reserved', 'Available', 'Reorder level', 'Status']) {
+      assert.equal(source.includes(`<th>${col}</th>`), true, `Missing column ${col}`)
+    }
   })
 })
 
