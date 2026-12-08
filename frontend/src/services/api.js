@@ -322,6 +322,19 @@ export async function deleteOrderApi(orderId, reason) {
   })
 }
 
+export async function fetchOrderDetailsApi(orderId) {
+  return apiRequest(`/api/orders/${orderId}/details`)
+}
+
+export async function fetchInventoryMovementsApi(filters = {}) {
+  const params = new URLSearchParams()
+  if (filters.orderId) params.set('order_id', filters.orderId)
+  if (filters.productId) params.set('product_id', filters.productId)
+  if (filters.warehouseId) params.set('warehouse_id', filters.warehouseId)
+  const qs = params.toString()
+  return apiRequest(`/api/inventory/movements${qs ? `?${qs}` : ''}`)
+}
+
 // Notifications
 export async function fetchNotificationsApi() {
   return apiRequest('/api/notifications')

@@ -729,6 +729,7 @@ class AuthRBACTests(unittest.TestCase):
             f"/api/auth/users/{admin_self_id}",
             headers=self.admin_headers,
             json={'role': 'SALES_PERSON'},
+            
         )
         self.assertEqual(res_self_demote.status_code, 400)
 
@@ -776,7 +777,6 @@ class AuthRBACTests(unittest.TestCase):
             200,
         )
 
-        # 7. Prevent deactivation or demotion of the LAST active Admin
         # 7. Prevent deactivation or demotion of the LAST active Admin via HTTP & transactional guard
         from unittest.mock import patch
         with patch('app.database.users.count_admins', return_value=1):

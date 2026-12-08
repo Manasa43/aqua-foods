@@ -1,9 +1,14 @@
 /* eslint-disable react/prop-types */
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useAuth } from '../../context/AuthContext'
+import { fetchOrderDetailsApi } from '../../services/api'
 import Modal from '../common/Modal'
 import Status from '../common/Status'
-import { formatQuantity } from '../../utils/helpers'
+import {
+  formatMovementType,
+  formatOrderStatusLabel,
+  formatQuantity,
+} from '../../utils/helpers'
 
 const normalizePaymentStatus = (invoice) => {
   if (!invoice) return 'Unpaid'
@@ -54,6 +59,27 @@ export default function OrderDetails({
   const [reviewSuccess, setReviewSuccess] = useState('')
   const [showRejectBox, setShowRejectBox] = useState(false)
   const [rejectionReason, setRejectionReason] = useState('')
+  const [stockMovements, setStockMovements] = useState([])
+
+  useEffect(() => {
+    let active = true
+    if (!order?.id || (order.status !== 'Approved' && order.status !== 'Cancelled')) {
+      setStockMovements([])
+      return undefined
+    }
+    fetchOrderDetailsApi(order.id)
+      .then((details) => {
+        if (active) {
+          setStockMovements(details?.inventory_movements || [])
+        }
+      })
+      .catch(() => {
+        if (active) setStockMovements([])
+      })
+    return () => {
+      active = false
+    }
+  }, [order?.id, order?.status])
 
   const isUnapproved =
     order.status === 'Pending' ||
@@ -81,7 +107,9 @@ export default function OrderDetails({
       await onReview(order.id, decision, reason ? reason.trim() : undefined)
       setShowRejectBox(false)
       setReviewSuccess(
-        `Order ${order.id} was ${decision === 'approve' ? 'approved' : 'rejected'} successfully.`
+        decision === 'approve'
+          ? `Order ${order.id} approved. Warehouse inventory deducted and synchronized.`
+          : `Order ${order.id} was rejected successfully.`
       )
     } catch (err) {
       setReviewError(err.message || `Failed to ${decision} order`)
@@ -104,6 +132,11 @@ export default function OrderDetails({
         <div>
           <span>Product</span>
           <strong>{order.product}</strong>
+          {order.product_id && (
+            <small style={{ display: 'block', color: 'var(--muted)', fontSize: '0.75rem' }}>
+              ID: {order.product_id}
+            </small>
+          )}
         </div>
         <div>
           <span>Warehouse</span>
@@ -162,6 +195,52 @@ export default function OrderDetails({
           )}
           {order.approved_by && <div style={{ marginTop: '4px' }}>Approved By: {order.approved_by}</div>}
           {order.approved_at && <div>Approved At: {new Date(order.approved_at).toLocaleString()}</div>}
+        </div>
+      )}
+
+      {/* Stock Transaction History for this order */}
+      {stockMovements.length > 0 && (
+        <div style={{ marginTop: '16px', padding: '12px 16px', background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '8px', fontSize: '0.82rem' }}>
+          <strong style={{ display: 'block', marginBottom: '8px', color: '#0f172a' }}>
+            Stock Transaction History
+          </strong>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+            {stockMovements.map((mov) => {
+              const delta = Number(mov.quantity_delta || 0)
+              const deltaLabel = `${delta > 0 ? '+' : ''}${formatQuantity(delta)} ${order.unit || 'kg'}`
+              return (
+                <div
+                  key={mov.id}
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    flexWrap: 'wrap',
+                    gap: '8px',
+                    padding: '6px 10px',
+                    background: '#ffffff',
+                    border: '1px solid #e2e8f0',
+                    borderRadius: '6px',
+                  }}
+                >
+                  <div>
+                    <strong>{formatMovementType(mov.movement_type)}</strong>
+                    <span style={{ color: 'var(--muted)', marginLeft: '8px' }}>
+                      Product: {mov.product_id} &bull; Order: {mov.order_id}
+                    </span>
+                  </div>
+                  <div style={{ textAlign: 'right' }}>
+                    <strong style={{ color: delta < 0 ? '#b91c1c' : '#047857' }}>
+                      {deltaLabel}
+                    </strong>
+                    <span style={{ color: 'var(--muted)', marginLeft: '8px' }}>
+                      ({formatQuantity(mov.quantity_before)} &rarr; {formatQuantity(mov.quantity_after)} {order.unit || 'kg'})
+                    </span>
+                  </div>
+                </div>
+              )
+            })}
+          </div>
         </div>
       )}
 
@@ -275,7 +354,7 @@ export default function OrderDetails({
 
       <div className="review-bar" style={{ marginTop: '20px' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-          <Status value={order.status} />
+          <Status value={order.status} label={formatOrderStatusLabel(order.status)} />
           {canDeleteOrder && (
             <button
               type="button"

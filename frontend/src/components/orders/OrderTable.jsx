@@ -256,7 +256,10 @@ export default function OrderTable({
                       <span>USD {Number(order.price || 0).toFixed(2)} / {order.unit}</span>
                     </td>
                     <td>
-                      <Status value={order.status} />
+                      <Status
+                        value={order.status}
+                        label={order.status === 'Pending' ? 'Pending Approval' : order.status}
+                      />
                       {order.status === 'Approved' && order.invoice_id && (
                         <span
                           style={{

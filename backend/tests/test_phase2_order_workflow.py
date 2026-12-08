@@ -502,6 +502,106 @@ class Phase2OrderWorkflowTests(unittest.TestCase):
         self.assertTrue(sync_res.get_json()['success'])
         self.assertEqual(sync_res.get_json()['data']['status'], 'already_synced')
 
+    def test_15_missing_inventory_record_shows_available_zero_and_blocks_approval(self):
+        """15. Approving an order with no matching warehouse/product inventory reports available 0.00 and stays Pending."""
+        conn = get_connection()
+        try:
+            conn.execute(
+                """
+                INSERT INTO products (id, name, unit, price, category, specification, currency, market)
+                VALUES ('PRD-NOINV-TEST', 'Test Unstocked Prawns', 'kg', 10.00, 'Shrimp', 'Test spec', 'USD', 'US')
+                ON CONFLICT (id) DO NOTHING
+                """
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        try:
+            order = self._create_order(quantity=25, warehouse_id='WH-001', product_id='PRD-NOINV-TEST', price=10.0)
+            self.assertEqual(order['status'], 'Pending')
+
+            res = self.client.post(f'/api/orders/{order["id"]}/approve', headers=self.admin_headers)
+            self.assertEqual(res.status_code, 400)
+            msg = res.get_json()['error']
+            self.assertIn('Insufficient available stock', msg)
+            self.assertIn('available 0.00 kg', msg)
+        finally:
+            conn = get_connection()
+            try:
+                conn.execute('DELETE FROM notifications WHERE order_id IN (SELECT id FROM orders WHERE product_id = %s)', ('PRD-NOINV-TEST',))
+                conn.execute('DELETE FROM orders WHERE product_id = %s', ('PRD-NOINV-TEST',))
+                conn.execute('DELETE FROM products WHERE id = %s', ('PRD-NOINV-TEST',))
+                conn.commit()
+            finally:
+                conn.close()
+
+    def test_16_inventory_movements_endpoint_and_cancellation_restore_lifecycle(self):
+        """16. Full approval deduction, /api/inventory/movements history with RBAC, and cancellation restoration."""
+        inv_before = self._get_inventory_row('WH-001', 'PRD-001')
+        start_qty = float(inv_before['quantity'])
+        order_qty = 10.0
+
+        # 1. Place order -> Pending; stock remains unchanged
+        order = self._create_order(quantity=order_qty, warehouse_id='WH-001', product_id='PRD-001')
+        self.assertEqual(order['status'], 'Pending')
+        inv_pending = self._get_inventory_row('WH-001', 'PRD-001')
+        self.assertAlmostEqual(float(inv_pending['quantity']), start_qty, places=2)
+
+        # 2. Approve via /review -> exact stock deducted
+        res_review = self.client.patch(
+            f'/api/orders/{order["id"]}/review',
+            headers=self.admin_headers,
+            json={'decision': 'approve'},
+        )
+        self.assertEqual(res_review.status_code, 200)
+        self.assertEqual(res_review.get_json()['status'], 'Approved')
+
+        inv_after_approve = self._get_inventory_row('WH-001', 'PRD-001')
+        self.assertAlmostEqual(float(inv_after_approve['quantity']), start_qty - order_qty, places=2)
+
+        # 3. Verify GET /api/inventory/movements & RBAC
+        self.assertEqual(self.client.get('/api/inventory/movements').status_code, 401)
+        res_mov = self.client.get(
+            f'/api/inventory/movements?order_id={order["id"]}&product_id=PRD-001',
+            headers=self.admin_headers,
+        )
+        self.assertEqual(res_mov.status_code, 200)
+        movs = res_mov.get_json()['movements']
+        self.assertEqual(len(movs), 1)
+        self.assertEqual(movs[0]['order_id'], order['id'])
+        self.assertEqual(movs[0]['product_id'], 'PRD-001')
+        self.assertEqual(movs[0]['movement_type'], 'ORDER_APPROVAL_DEDUCTION')
+        self.assertAlmostEqual(float(movs[0]['quantity_delta']), -order_qty, places=2)
+        self.assertIsNotNone(movs[0]['created_at'])
+
+        res_sales_mov = self.client.get(
+            f'/api/inventory/movements?order_id={order["id"]}',
+            headers=self.sales_headers,
+        )
+        self.assertEqual(res_sales_mov.status_code, 200)
+        self.assertEqual(len(res_sales_mov.get_json()['movements']), 1)
+
+        # 4. Cancel approved order -> stock restored and restore transaction logged
+        res_cancel = self.client.delete(
+            f'/api/orders/{order["id"]}',
+            headers=self.admin_headers,
+            json={'reason': 'Customer cancelled after approval'},
+        )
+        self.assertEqual(res_cancel.status_code, 200)
+        self.assertEqual(res_cancel.get_json()['status'], 'Cancelled')
+
+        inv_after_cancel = self._get_inventory_row('WH-001', 'PRD-001')
+        self.assertAlmostEqual(float(inv_after_cancel['quantity']), start_qty, places=2)
+
+        res_mov_after = self.client.get(
+            f'/api/inventory/movements?order_id={order["id"]}',
+            headers=self.wh_headers,
+        )
+        self.assertEqual(res_mov_after.status_code, 200)
+        types = {m['movement_type'] for m in res_mov_after.get_json()['movements']}
+        self.assertEqual(types, {'ORDER_APPROVAL_DEDUCTION', 'ORDER_CANCELLATION_RESTORE'})
+
 
 if __name__ == '__main__':
     unittest.main()

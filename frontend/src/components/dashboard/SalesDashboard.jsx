@@ -10,7 +10,7 @@ import {
   ProductCatalogAvailability,
   StatusDistributionBar,
 } from './DashboardCharts'
-import { formatQuantity } from '../../utils/helpers'
+import { formatOrderStatusLabel, formatQuantity } from '../../utils/helpers'
 import './dashboard.css'
 
 
@@ -395,7 +395,7 @@ export default function SalesDashboard({
                       </strong>
                     </td>
                     <td>
-                      <Status value={order.status} />
+                      <Status value={order.status} label={formatOrderStatusLabel(order.status)} />
                     </td>
                     <td style={{ textAlign: 'right' }}>
                       <button
@@ -482,7 +482,7 @@ export default function SalesDashboard({
                     </strong>
                   </td>
                   <td>
-                    <Status value={order.status} />
+                    <Status value={order.status} label={formatOrderStatusLabel(order.status)} />
                   </td>
                   <td style={{ textAlign: 'right' }}>
                     {order.status === 'Rejected' && onResubmitOrder ? (

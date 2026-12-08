@@ -825,6 +825,45 @@ def get_inventory():
         conn.close()
 
 
+@app.get('/api/inventory/movements')
+@require_auth
+def get_inventory_movements():
+    """
+    Return stock transaction history (inventory_movements), optionally filtered by
+    order_id, product_id, or warehouse_id. Scoped for SALES_PERSON users.
+    """
+    order_id = (request.args.get('order_id') or '').strip()
+    product_id = (request.args.get('product_id') or '').strip()
+    warehouse_id = (request.args.get('warehouse_id') or '').strip()
+    current_user = get_authenticated_user()
+
+    conn = get_connection()
+    try:
+        movements = _load_inventory_movements(conn, order_id=order_id or None)
+
+        if current_user and current_user.get('role') == 'SALES_PERSON':
+            uid = current_user.get('id')
+            db_orders = _load_orders(conn)
+            user_orders = [
+                o for o in db_orders
+                if not o.get('created_by') or o.get('created_by') == uid
+            ]
+            allowed_order_ids = {o['id'] for o in user_orders}
+            movements = [
+                m for m in movements
+                if m.get('order_id') in allowed_order_ids
+            ]
+
+        if product_id:
+            movements = [m for m in movements if m.get('product_id') == product_id]
+        if warehouse_id:
+            movements = [m for m in movements if m.get('warehouse_id') == warehouse_id]
+
+        return jsonify({'movements': movements}), 200
+    finally:
+        conn.close()
+
+
 # ============================================================
 # WAREHOUSES
 # ============================================================

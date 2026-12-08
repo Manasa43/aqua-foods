@@ -675,7 +675,10 @@ export default function AdminDashboard({
                         </span>
                       </td>
                       <td>
-                        <Status value={order.status} />
+                        <Status
+                          value={order.status}
+                          label={order.status === 'Pending' ? 'Pending Approval' : order.status}
+                        />
                       </td>
                       <td style={{ textAlign: 'right' }}>
                         <div style={{ display: 'inline-flex', gap: '6px' }}>

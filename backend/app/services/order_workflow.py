@@ -294,6 +294,21 @@ def approve_order_transaction(
                 400,
             )
 
+        existing_deduction = connection.execute(
+            """
+            SELECT id
+            FROM inventory_movements
+            WHERE idempotency_key = %s
+            LIMIT 1
+            """,
+            (f"ORDER_APPROVAL:{order_id}",),
+        ).fetchone()
+        if existing_deduction:
+            raise WorkflowError(
+                f"Order {order_id} stock has already been deducted.",
+                400,
+            )
+
         warehouse_id = order.get("warehouse_id")
         product_id = order.get("product_id")
         ordered_qty = _to_decimal(order.get("quantity"))
@@ -316,9 +331,11 @@ def approve_order_transaction(
         ).fetchall()
 
         if not inv_rows:
+            unit = order.get("unit") or "kg"
             raise WorkflowError(
                 f"Insufficient available stock at {order.get('warehouse') or warehouse_id} "
-                f"for {order.get('product') or product_id}: no inventory record found.",
+                f"for {order.get('product') or product_id}: "
+                f"available 0.00 {unit}, requested {float(ordered_qty):.2f} {unit}.",
                 400,
             )
 
@@ -923,12 +940,20 @@ def delete_order_transaction(
                     403,
                 )
 
-            # Revert inventory deductions
-            approval_movements = [
-                m
+            # Revert inventory deductions once (skip if already restored)
+            already_restored = any(
+                m.get("movement_type") == "ORDER_CANCELLATION_RESTORE"
                 for m in movements
-                if m.get("movement_type") == "ORDER_APPROVAL_DEDUCTION"
-            ]
+            )
+            approval_movements = (
+                []
+                if already_restored
+                else [
+                    m
+                    for m in movements
+                    if m.get("movement_type") == "ORDER_APPROVAL_DEDUCTION"
+                ]
+            )
             for m in approval_movements:
                 inv_id = m.get("inventory_id")
                 qty_delta = abs(Decimal(str(m.get("quantity_delta") or 0)))

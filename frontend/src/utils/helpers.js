@@ -42,3 +42,21 @@ export function findWarehouse(warehouses, id) {
   return warehouses?.find((item) => item.id === id) || { name: id }
 }
 
+export function formatOrderStatusLabel(status) {
+  if (status === 'Pending' || status === 'Pending review') {
+    return 'Pending Approval'
+  }
+  return status || ''
+}
+
+export function formatMovementType(movementType) {
+  const normalized = String(movementType || '').toUpperCase().trim()
+  if (normalized === 'ORDER_APPROVAL_DEDUCTION') {
+    return 'Order Approval Deduction'
+  }
+  if (normalized === 'ORDER_CANCELLATION_RESTORE') {
+    return 'Order Cancellation Restore'
+  }
+  return movementType ? String(movementType).replaceAll('_', ' ') : 'Stock Movement'
+}
+

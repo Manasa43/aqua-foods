@@ -359,7 +359,7 @@ function OperationsConsole() {
     if (!targetId) return
     const updated = await reviewOrderApi(targetId, decision, reason)
     updateOrder(updated)
-    loadData()
+    await loadData()
     return updated
   }
 
@@ -377,7 +377,7 @@ function OperationsConsole() {
       updateOrder(result)
     }
     setDeletingOrder(null)
-    loadData()
+    await loadData()
     return result
   }
 
